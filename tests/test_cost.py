@@ -103,7 +103,6 @@ def test_cache_only_no_fresh_input():
         "gpt-5.2-pro",
         "gpt-5.1",
         "gpt-5.1-codex",
-        "gpt-5-mini",
     ],
 )
 def test_unpriced_models_return_none(model):
@@ -474,3 +473,97 @@ def test_cache_write_ignored_for_models_without_write_rate():
     # bills the full prompt as input (fresh = prompt - cached, write ignored).
     result = compute_cost("gpt-5.5", prompt_tokens=1_000, cache_write_tokens=300)
     assert result == Decimal("1000") * Decimal("5") / Decimal("1000000")
+
+
+# ---------------------------------------------------------------------------
+# (r) GPT-5 mini / GPT-5.4 mini / GPT-5 nano: per-model pricing
+#     Owner-supplied (Sam, 2026-08-04) input/output, USD per 1M:
+#       gpt-5-mini   0.25 / 2.00   (cache_read 0.025, owner-supplied low end of range)
+#       gpt-5.4-mini 0.75 / 4.50   (cache_read 0.075, INFERRED 0.1x input)
+#       gpt-5-nano   0.05 / 0.40   (cache_read 0.005, INFERRED 0.1x input)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("model", "input_per_m", "output_per_m", "cache_read_per_m"),
+    [
+        ("gpt-5-mini", Decimal("0.25"), Decimal("2.00"), Decimal("0.025")),
+        ("gpt-5.4-mini", Decimal("0.75"), Decimal("4.50"), Decimal("0.075")),
+        ("gpt-5-nano", Decimal("0.05"), Decimal("0.40"), Decimal("0.005")),
+    ],
+)
+def test_mini_nano_per_token_rates(model, input_per_m, output_per_m, cache_read_per_m):
+    """Each leg bills at its own rate: 1M fresh input, 1M output, 1M cached."""
+    assert compute_cost(model, prompt_tokens=1_000_000) == input_per_m, (
+        f"Expected {input_per_m!r} for 1M input on {model!r}, "
+        f"got {compute_cost(model, prompt_tokens=1_000_000)!r}"
+    )
+    assert compute_cost(model, completion_tokens=1_000_000) == output_per_m
+    assert compute_cost(model, cached_tokens=1_000_000) == cache_read_per_m
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        # 1M fresh input + 1M output, no cache.
+        ("gpt-5-mini", Decimal("2.25")),  # 0.25 + 2.00
+        ("gpt-5.4-mini", Decimal("5.25")),  # 0.75 + 4.50
+        ("gpt-5-nano", Decimal("0.45")),  # 0.05 + 0.40
+    ],
+)
+def test_mini_nano_combined_input_plus_output(model, expected):
+    """1M input + 1M output sums the two legs exactly."""
+    result = compute_cost(model, prompt_tokens=1_000_000, completion_tokens=1_000_000)
+    assert result == expected, f"Expected {expected!r} for {model!r}, got {result!r}"
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        # 1M prompt of which 400K cached -> 600K fresh + 400K cache_read.
+        ("gpt-5-mini", Decimal("0.16")),  # 0.6*0.25 + 0.4*0.025
+        ("gpt-5.4-mini", Decimal("0.48")),  # 0.6*0.75 + 0.4*0.075
+        ("gpt-5-nano", Decimal("0.032")),  # 0.6*0.05 + 0.4*0.005
+    ],
+)
+def test_mini_nano_cached_path_does_not_double_charge(model, expected):
+    """Cached prompt tokens bill once, at cache_read_per_m, not at input_per_m."""
+    result = compute_cost(model, prompt_tokens=1_000_000, cached_tokens=400_000)
+    assert result == expected, (
+        f"Expected {expected!r} for cached {model!r}, got {result!r}"
+    )
+
+
+@pytest.mark.parametrize("model", ["gpt-5-mini", "gpt-5.4-mini", "gpt-5-nano"])
+def test_mini_nano_rate_table_shape(model):
+    """Each new row carries cache_read_per_m (compute_cost indexes it unguarded) and
+    NO cache_write_per_m (that key is GPT-5.6-only; writes bill as ordinary input)."""
+    rates = _RATES[model]
+    assert "cache_read_per_m" in rates, f"{model!r} must carry cache_read_per_m"
+    assert "cache_write_per_m" not in rates, (
+        f"{model!r} must not carry cache_write_per_m"
+    )
+    # cache_write_tokens are billed as ordinary input -> no KeyError, no discount.
+    assert compute_cost(model, prompt_tokens=1_000, cache_write_tokens=300) == (
+        Decimal(1_000) * rates["input_per_m"] / Decimal("1000000")
+    )
+
+
+@pytest.mark.parametrize("model", ["gpt-5-mini", "gpt-5.4-mini", "gpt-5-nano"])
+def test_mini_nano_snapshot_ids_resolve_to_family(model):
+    """Dated snapshot ids fall back to the family alias via _find_rates()."""
+    assert _find_rates(f"{model}-2026-08-04") is _RATES[model]
+
+
+def test_mini_nano_no_long_context_rerate():
+    """No _LONG_RATES entries were added: 2M input still bills at the short rate."""
+    assert compute_cost("gpt-5-mini", prompt_tokens=2_000_000) == Decimal("0.50")
+    assert compute_cost("gpt-5.4-mini", prompt_tokens=2_000_000) == Decimal("1.50")
+    assert compute_cost("gpt-5-nano", prompt_tokens=2_000_000) == Decimal("0.10")
+
+
+def test_unknown_model_still_none_after_mini_nano_added():
+    """Pricing these ids must not make unknown models fabricate $0.00."""
+    assert (
+        compute_cost("definitely-not-a-model", prompt_tokens=1000, completion_tokens=10)
+        is None
+    )
+    assert compute_cost("gpt-5-micro", prompt_tokens=1_000_000) is None

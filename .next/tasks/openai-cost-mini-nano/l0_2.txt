@@ -1,0 +1,90 @@
+DETERMINISTIC VERIFICATION (L0) - attempt 2
+task: openai-cost-mini-nano
+cwd:  /home/ramparte/dev/ANext/amplifier-module-provider-openai
+hard predicates evaluated: 3
+
+==============================================================================
+PREDICATE 1 (type: hard)
+==============================================================================
+--- COMMAND (verbatim) ---
+python3 -m pytest tests/test_cost.py -q
+
+--- EXIT CODE ---
+0
+
+--- STDOUT (verbatim) ---
+..............................................................           [100%]
+62 passed in 0.16s
+
+
+--- STDERR (verbatim) ---
+<empty>
+
+--- EXPECT (verbatim) ---
+'exit 0, and the pre-existing tests in this file are all still present and passing'
+
+--- EVALUATION ---
+expect is neither the literal "exit 0" nor a JSON object -> FAILS CLOSED
+
+RESULT: MISMATCH
+
+==============================================================================
+PREDICATE 2 (type: hard)
+==============================================================================
+--- COMMAND (verbatim) ---
+python3 -c " from decimal import Decimal from amplifier_module_provider_openai._cost import compute_cost as c # 1M fresh input + 1M output, no cache assert c('gpt-5-mini',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('2.25'), c('gpt-5-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000) assert c('gpt-5.4-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('5.25') assert c('gpt-5-nano',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('0.45') # cached path: 1M prompt of which 400K cached, no output -> 600K*0.25/1M + 400K*0.025/1M assert c('gpt-5-mini', prompt_tokens=1_000_000, cached_tokens=400_000) == Decimal('0.16') print('rates-ok')"
+
+--- EXIT CODE ---
+1
+
+--- STDOUT (verbatim) ---
+<empty>
+
+--- STDERR (verbatim) ---
+  File "<string>", line 1
+    from decimal import Decimal from amplifier_module_provider_openai._cost import compute_cost as c # 1M fresh input + 1M output, no cache assert c('gpt-5-mini',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('2.25'), c('gpt-5-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000) assert c('gpt-5.4-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('5.25') assert c('gpt-5-nano',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('0.45') # cached path: 1M prompt of which 400K cached, no output -> 600K*0.25/1M + 400K*0.025/1M assert c('gpt-5-mini', prompt_tokens=1_000_000, cached_tokens=400_000) == Decimal('0.16') print('rates-ok')
+IndentationError: unexpected indent
+
+
+--- EXPECT (verbatim) ---
+'{"stdout_contains": "rates-ok"}'
+
+--- EVALUATION ---
+stdout_contains 'rates-ok': ABSENT -> FAIL
+
+RESULT: MISMATCH
+
+==============================================================================
+PREDICATE 3 (type: hard)
+==============================================================================
+--- COMMAND (verbatim) ---
+python3 -c " from amplifier_module_provider_openai._cost import compute_cost as c assert c('definitely-not-a-model', prompt_tokens=1000, completion_tokens=10) is None, 'unknown model must return None, never 0.00' print('unknown-still-none')"
+
+--- EXIT CODE ---
+1
+
+--- STDOUT (verbatim) ---
+<empty>
+
+--- STDERR (verbatim) ---
+  File "<string>", line 1
+    from amplifier_module_provider_openai._cost import compute_cost as c assert c('definitely-not-a-model', prompt_tokens=1000, completion_tokens=10) is None, 'unknown model must return None, never 0.00' print('unknown-still-none')
+IndentationError: unexpected indent
+
+
+--- EXPECT (verbatim) ---
+'{"stdout_contains": "unknown-still-none"}'
+
+--- EVALUATION ---
+stdout_contains 'unknown-still-none': ABSENT -> FAIL
+
+RESULT: MISMATCH
+
+==============================================================================
+SUMMARY
+==============================================================================
+  predicate 1: MISMATCH
+  predicate 2: MISMATCH
+  predicate 3: MISMATCH
+
+OVERALL: FAIL

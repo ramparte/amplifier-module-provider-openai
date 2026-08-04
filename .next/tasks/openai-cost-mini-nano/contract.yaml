@@ -1,0 +1,90 @@
+# Sam supplied the missing GPT-5 mini / nano prices on 08-04. Until now these ids
+# were absent from _RATES, so compute_cost() returned None and the event log carried
+# cost_usd=None -- which silently breaks the program's event-log-cost_usd accounting
+# mandate. The omission was KNOWN and deliberate (see the TODO at _cost.py L82-83:
+# "gpt-5-mini ... not yet on pricing page"); the blocker was missing prices, not a bug.
+# This lands the prices, and locks the behaviour with per-model tests.
+id: openai-cost-mini-nano
+goal: >
+  amplifier_module_provider_openai/_cost.py prices gpt-5-mini, gpt-5.4-mini and
+  gpt-5-nano, so compute_cost() returns a real Decimal for them instead of None.
+  Unknown models still return None (never a fabricated $0.00). The stale TODO that
+  lists gpt-5-mini as unpriced is corrected. Tests pin the exact per-model arithmetic
+  including the cached-token path.
+risk: medium
+
+pointers:
+  - path: amplifier_module_provider_openai/_cost.py
+    why: "target. _RATES dict L84-168; the stale TODO naming gpt-5-mini is L82-83; compute_cost L233-301; note L300 indexes rates['cache_read_per_m'] UNGUARDED, so every new entry MUST carry that key or a cached call raises KeyError."
+  - path: tests/test_cost.py
+    why: "existing cost test suite - extend it, follow its established style. Must stay green."
+  - path: amplifier_module_provider_openai/_capabilities.py
+    why: "get_capabilities() is called unconditionally by compute_cost L277; it family-detects and never raises on unknown ids, so no capabilities entry is required. L88/L93/L137 confirm the exact spellings gpt-5-mini, gpt-5-nano, gpt-5.4-mini are real model ids."
+
+decisions:
+  - "Add exactly three entries to _RATES. Owner-supplied (Sam, 2026-08-04) figures, USD per 1M: gpt-5-mini input 0.25 / output 2.00 ; gpt-5.4-mini input 0.75 / output 4.50 ; gpt-5-nano input 0.05 / output 0.40."
+  - "cache_read_per_m for gpt-5-mini = Decimal('0.025'). Sam gave a RANGE ('roughly $0.025 to $0.03 depending on platform'); take the low end because it is exactly 0.1x input, which is the GPT-5.x family convention already used by every non-pro gpt-5.x row (sol 5.00/0.50, terra 2.50/0.25, luna 1.00/0.10, 5.5 5.00/0.50, 5.4 2.50/0.25). Record the range and this reasoning in the comment."
+  - "cache_read_per_m for gpt-5.4-mini = Decimal('0.075') and gpt-5-nano = Decimal('0.005'). Sam supplied NO cached rate for these two: these are INFERRED from the same 0.1x family convention, which is corroborated by Sam's own gpt-5-mini figure (0.025 = 0.1 x 0.25). Comment them EXPLICITLY as inferred-not-owner-supplied so a later reader can tell provenance apart. Do not silently present them as quoted prices."
+  - "Do NOT add cache_write_per_m to any of the three. Per _cost.py L73-75 that key is GPT-5.6-only; omitting it makes write tokens bill as ordinary input, which is the correct pre-5.6 behaviour."
+  - "Do NOT add _LONG_RATES entries. No long-context pricing was supplied for these models; compute_cost L280 already guards with 'if long_rates is not None', so they simply keep their short-context rates."
+  - "Update the stale TODO at L82-83: remove gpt-5-mini from the unpriced list (gpt-5.3-codex, gpt-5.2, gpt-5.2-pro, gpt-5.1, gpt-5.1-codex remain). Do not delete the TODO wholesale."
+  - "Do not change compute_cost/_find_rates logic, other model rows, or any file outside _cost.py and tests/test_cost.py."
+
+acceptance:
+  # --- VERIFICATION-ENCODING REPAIR (attempt 3, rung 2) ------------------------
+  # The three hard checks below were originally written as YAML DOUBLE-QUOTED
+  # multi-line scalars. YAML folds newlines inside a double-quoted scalar into
+  # single spaces, so the L0 harness actually executed
+  #     python3 -c " from decimal import Decimal from ..._cost import ... "
+  # all on ONE line, and it died with IndentationError before importing anything.
+  # Checks 2 and 3 were therefore UNSATISFIABLE BY ANY CHANGE TO _cost.py, and
+  # check 1's prose `expect` was not machine-evaluable so it failed closed even
+  # though the command exited 0. Repaired by: (a) switching to BLOCK scalars (|-),
+  # which preserve newlines verbatim; (b) giving check 1 a machine-evaluable
+  # `expect` while still asserting BOTH of its original clauses (suite green AND
+  # every pre-existing test function still present); (c) running the project's own
+  # .venv interpreter, falling back to python3, so the checks no longer depend on
+  # ambient ~/.local user-site packages. The assertions, the expected Decimal
+  # values and the sentinel strings are otherwise UNCHANGED.
+  # ----------------------------------------------------------------------------
+  - type: hard
+    check: |-
+      PY=$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3); "$PY" -m pytest tests/test_cost.py -q && "$PY" -c "
+      import re, subprocess
+      head = set(re.findall(r'^def (test_\w+)', subprocess.run(['git','show','HEAD:tests/test_cost.py'], capture_output=True, text=True).stdout, re.M))
+      now = set(re.findall(r'^def (test_\w+)', open('tests/test_cost.py').read(), re.M))
+      assert not (head - now), 'pre-existing tests removed: %s' % sorted(head - now)
+      print('all-preexisting-tests-present-and-passing')"
+    expect: '{"stdout_contains": "all-preexisting-tests-present-and-passing"}'
+  - type: hard
+    check: |-
+      PY=$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3); "$PY" -c "
+      from decimal import Decimal
+      from amplifier_module_provider_openai._cost import compute_cost as c
+      # 1M fresh input + 1M output, no cache
+      assert c('gpt-5-mini',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('2.25'), c('gpt-5-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000)
+      assert c('gpt-5.4-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('5.25')
+      assert c('gpt-5-nano',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('0.45')
+      # cached path: 1M prompt of which 400K cached, no output -> 600K*0.25/1M + 400K*0.025/1M
+      assert c('gpt-5-mini', prompt_tokens=1_000_000, cached_tokens=400_000) == Decimal('0.16')
+      print('rates-ok')"
+    expect: '{"stdout_contains": "rates-ok"}'
+  - type: hard
+    check: |-
+      PY=$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3); "$PY" -c "
+      from amplifier_module_provider_openai._cost import compute_cost as c
+      assert c('definitely-not-a-model', prompt_tokens=1000, completion_tokens=10) is None, 'unknown model must return None, never 0.00'
+      print('unknown-still-none')"
+    expect: '{"stdout_contains": "unknown-still-none"}'
+  - type: medium
+    check: "grep -n 'TODO' amplifier_module_provider_openai/_cost.py"
+    expect: "the TODO still exists but no longer lists gpt-5-mini"
+  - type: medium
+    check: "grep -n -A6 'gpt-5.4-mini\\|gpt-5-nano' amplifier_module_provider_openai/_cost.py | grep -i 'infer'"
+    expect: "the inferred cache_read rates are explicitly labelled as inferred, not owner-supplied"
+
+budget:
+  max_attempts_per_rung: 2
+  max_steps: 30
+  max_context_tokens: 20000
+  on_exhaustion: decompose

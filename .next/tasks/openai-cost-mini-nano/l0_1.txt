@@ -1,0 +1,126 @@
+DETERMINISTIC VERIFICATION (L0) - attempt 1
+Contract: /home/ramparte/dev/ANext/amplifier-module-provider-openai/.next/tasks/openai-cost-mini-nano/contract.yaml
+Working directory: /home/ramparte/dev/ANext/amplifier-module-provider-openai
+Hard predicates found: 3 (medium predicates are not evaluated at L0)
+
+================================================================================
+HARD PREDICATE 1
+================================================================================
+COMMAND:
+python3 -m pytest tests/test_cost.py -q
+
+RAW OUTPUT (stdout+stderr, verbatim):
+--------------------------------------------------------------------------------
+
+==================================== ERRORS ====================================
+_____________________ ERROR collecting tests/test_cost.py ______________________
+ImportError while importing test module '/home/ramparte/dev/ANext/amplifier-module-provider-openai/tests/test_cost.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+tests/test_cost.py:20: in <module>
+    from amplifier_module_provider_openai._cost import _RATES, _find_rates, compute_cost
+amplifier_module_provider_openai/__init__.py:22: in <module>
+    import openai
+E   ModuleNotFoundError: No module named 'openai'
+=============================== warnings summary ===============================
+../../../.local/lib/python3.12/site-packages/_pytest/config/__init__.py:1464
+  /home/ramparte/.local/lib/python3.12/site-packages/_pytest/config/__init__.py:1464: PytestConfigWarning: Unknown config option: asyncio_mode
+
+    self._warn_or_fail_if_strict(f"Unknown config option: {key}\n")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+ERROR tests/test_cost.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 warning, 1 error in 0.09s
+--------------------------------------------------------------------------------
+
+EXIT CODE: 2
+
+EXPECTED (verbatim from contract):
+exit 0, and the pre-existing tests in this file are all still present and passing
+
+EVALUATION:
+The `expect` value is neither the literal string "exit 0" nor a JSON object with
+the recognised keys ("exit_code" / "stdout_contains"). Per the evaluation grammar,
+any other `expect` shape FAILS CLOSED.
+(Independently: the exit code was 2, not 0, so even under a lenient reading of the
+leading "exit 0" this would not match.)
+
+RESULT: MISMATCH
+
+================================================================================
+HARD PREDICATE 2
+================================================================================
+COMMAND:
+python3 -c "
+from decimal import Decimal
+from amplifier_module_provider_openai._cost import compute_cost as c
+# 1M fresh input + 1M output, no cache
+assert c('gpt-5-mini',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('2.25'), c('gpt-5-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000)
+assert c('gpt-5.4-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('5.25')
+assert c('gpt-5-nano',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('0.45')
+# cached path: 1M prompt of which 400K cached, no output -> 600K*0.25/1M + 400K*0.025/1M
+assert c('gpt-5-mini', prompt_tokens=1_000_000, cached_tokens=400_000) == Decimal('0.16')
+print('rates-ok')"
+
+RAW OUTPUT (stdout+stderr, verbatim):
+--------------------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "/home/ramparte/dev/ANext/amplifier-module-provider-openai/amplifier_module_provider_openai/__init__.py", line 22, in <module>
+    import openai
+ModuleNotFoundError: No module named 'openai'
+--------------------------------------------------------------------------------
+(stdout was empty; all of the above was emitted on stderr)
+
+EXIT CODE: 1
+
+EXPECTED (verbatim from contract):
+{"stdout_contains": "rates-ok"}
+
+EVALUATION:
+JSON object form. Key "stdout_contains" = "rates-ok". stdout was empty and does
+not contain the substring "rates-ok".
+
+RESULT: MISMATCH
+
+================================================================================
+HARD PREDICATE 3
+================================================================================
+COMMAND:
+python3 -c "
+from amplifier_module_provider_openai._cost import compute_cost as c
+assert c('definitely-not-a-model', prompt_tokens=1000, completion_tokens=10) is None, 'unknown model must return None, never 0.00'
+print('unknown-still-none')"
+
+RAW OUTPUT (stdout+stderr, verbatim):
+--------------------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<string>", line 2, in <module>
+  File "/home/ramparte/dev/ANext/amplifier-module-provider-openai/amplifier_module_provider_openai/__init__.py", line 22, in <module>
+    import openai
+ModuleNotFoundError: No module named 'openai'
+--------------------------------------------------------------------------------
+(stdout was empty; all of the above was emitted on stderr)
+
+EXIT CODE: 1
+
+EXPECTED (verbatim from contract):
+{"stdout_contains": "unknown-still-none"}
+
+EVALUATION:
+JSON object form. Key "stdout_contains" = "unknown-still-none". stdout was empty
+and does not contain the substring "unknown-still-none".
+
+RESULT: MISMATCH
+
+================================================================================
+SUMMARY
+================================================================================
+Hard predicate 1: MISMATCH
+Hard predicate 2: MISMATCH
+Hard predicate 3: MISMATCH
+
+Matched: 0 / 3
+OVERALL: FAIL

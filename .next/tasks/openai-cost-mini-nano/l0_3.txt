@@ -1,0 +1,131 @@
+DETERMINISTIC VERIFICATION (L0) — attempt 3
+Task: openai-cost-mini-nano
+Contract: /home/ramparte/dev/ANext/amplifier-module-provider-openai/.next/tasks/openai-cost-mini-nano/contract.yaml
+Working directory: /home/ramparte/dev/ANext/amplifier-module-provider-openai
+Hard predicates found: 3 (medium predicates are NOT evaluated at L0)
+
+================================================================================
+PREDICATE 1 (type: hard)
+================================================================================
+COMMAND (verbatim):
+--------------------------------------------------------------------------------
+PY=$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3); "$PY" -m pytest tests/test_cost.py -q && "$PY" -c "
+import re, subprocess
+head = set(re.findall(r'^def (test_\w+)', subprocess.run(['git','show','HEAD:tests/test_cost.py'], capture_output=True, text=True).stdout, re.M))
+now = set(re.findall(r'^def (test_\w+)', open('tests/test_cost.py').read(), re.M))
+assert not (head - now), 'pre-existing tests removed: %s' % sorted(head - now)
+print('all-preexisting-tests-present-and-passing')"
+--------------------------------------------------------------------------------
+
+EXIT CODE: 0
+
+RAW STDOUT (verbatim):
+--------------------------------------------------------------------------------
+..............................................................           [100%]
+62 passed in 0.14s
+all-preexisting-tests-present-and-passing
+--------------------------------------------------------------------------------
+
+RAW STDERR (verbatim):
+--------------------------------------------------------------------------------
+(empty)
+--------------------------------------------------------------------------------
+
+EXPECT (verbatim from contract):
+{"stdout_contains": "all-preexisting-tests-present-and-passing"}
+
+EVALUATION:
+  Shape: JSON object.
+  "stdout_contains" = "all-preexisting-tests-present-and-passing"
+    -> Is it a substring of stdout? YES (present on the final stdout line).
+  No "exit_code" key present -> exit code not constrained.
+  All specified keys hold.
+
+RESULT: MATCH
+
+================================================================================
+PREDICATE 2 (type: hard)
+================================================================================
+COMMAND (verbatim):
+--------------------------------------------------------------------------------
+PY=$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3); "$PY" -c "
+from decimal import Decimal
+from amplifier_module_provider_openai._cost import compute_cost as c
+# 1M fresh input + 1M output, no cache
+assert c('gpt-5-mini',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('2.25'), c('gpt-5-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000)
+assert c('gpt-5.4-mini', prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('5.25')
+assert c('gpt-5-nano',   prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal('0.45')
+# cached path: 1M prompt of which 400K cached, no output -> 600K*0.25/1M + 400K*0.025/1M
+assert c('gpt-5-mini', prompt_tokens=1_000_000, cached_tokens=400_000) == Decimal('0.16')
+print('rates-ok')"
+--------------------------------------------------------------------------------
+
+EXIT CODE: 0
+
+RAW STDOUT (verbatim):
+--------------------------------------------------------------------------------
+rates-ok
+--------------------------------------------------------------------------------
+
+RAW STDERR (verbatim):
+--------------------------------------------------------------------------------
+(empty)
+--------------------------------------------------------------------------------
+
+EXPECT (verbatim from contract):
+{"stdout_contains": "rates-ok"}
+
+EVALUATION:
+  Shape: JSON object.
+  "stdout_contains" = "rates-ok"
+    -> Is it a substring of stdout? YES.
+  No "exit_code" key present -> exit code not constrained.
+  All specified keys hold.
+
+RESULT: MATCH
+
+================================================================================
+PREDICATE 3 (type: hard)
+================================================================================
+COMMAND (verbatim):
+--------------------------------------------------------------------------------
+PY=$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3); "$PY" -c "
+from amplifier_module_provider_openai._cost import compute_cost as c
+assert c('definitely-not-a-model', prompt_tokens=1000, completion_tokens=10) is None, 'unknown model must return None, never 0.00'
+print('unknown-still-none')"
+--------------------------------------------------------------------------------
+
+EXIT CODE: 0
+
+RAW STDOUT (verbatim):
+--------------------------------------------------------------------------------
+unknown-still-none
+--------------------------------------------------------------------------------
+
+RAW STDERR (verbatim):
+--------------------------------------------------------------------------------
+(empty)
+--------------------------------------------------------------------------------
+
+EXPECT (verbatim from contract):
+{"stdout_contains": "unknown-still-none"}
+
+EVALUATION:
+  Shape: JSON object.
+  "stdout_contains" = "unknown-still-none"
+    -> Is it a substring of stdout? YES.
+  No "exit_code" key present -> exit code not constrained.
+  All specified keys hold.
+
+RESULT: MATCH
+
+================================================================================
+SUMMARY
+================================================================================
+Predicate 1 (hard): MATCH
+Predicate 2 (hard): MATCH
+Predicate 3 (hard): MATCH
+
+Hard predicates matched: 3 / 3
+
+OVERALL: PASS

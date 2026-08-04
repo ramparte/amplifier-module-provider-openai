@@ -79,7 +79,7 @@ _SNAPSHOT_RE = re.compile(r"^(?P<base>.+)-\d{4}-\d{2}-\d{2}$")
 # Unknown models → return None (DO NOT default to $0.00).
 # Dated snapshots are handled by _find_rates() — no duplicate entries needed here.
 #
-# TODO: gpt-5.3-codex, gpt-5.2, gpt-5.2-pro, gpt-5.1, gpt-5.1-codex, gpt-5-mini
+# TODO: gpt-5.3-codex, gpt-5.2, gpt-5.2-pro, gpt-5.1, gpt-5.1-codex
 #       not yet on pricing page; these models return None until rates are added.
 _RATES: dict[str, dict[str, Decimal]] = {
     # ------------------------------------------------------------------
@@ -148,6 +148,48 @@ _RATES: dict[str, dict[str, Decimal]] = {
         "input_per_m": Decimal("30.00"),
         "output_per_m": Decimal("180.00"),
         "cache_read_per_m": Decimal("0.00"),
+    },
+    # ------------------------------------------------------------------
+    # GPT 5.4 mini  ($0.75 / $4.50, cache_read $0.075)
+    # Input/output are owner-supplied (Sam, 2026-08-04).
+    # cache_read_per_m $0.075 is INFERRED, NOT owner-supplied: no cached rate was
+    # quoted for this model. It is derived from the GPT-5.x family convention that
+    # cache_read = 0.1x input (5.6-sol 5.00/0.50, 5.6-terra 2.50/0.25,
+    # 5.6-luna 1.00/0.10, 5.5 5.00/0.50, 5.4 2.50/0.25), corroborated by Sam's own
+    # gpt-5-mini figure (0.025 = 0.1 x 0.25). Replace with a quoted rate when published.
+    # ------------------------------------------------------------------
+    "gpt-5.4-mini": {
+        "input_per_m": Decimal("0.75"),
+        "output_per_m": Decimal("4.50"),
+        # INFERRED (0.1x input), not owner-supplied -- see note above.
+        "cache_read_per_m": Decimal("0.075"),
+    },
+    # ------------------------------------------------------------------
+    # GPT 5 mini  ($0.25 / $2.00, cache_read $0.025)
+    # All three figures owner-supplied (Sam, 2026-08-04). Sam gave cache_read as a
+    # RANGE -- "roughly $0.025 to $0.03 depending on platform"; we take the low end
+    # ($0.025) because it is exactly 0.1x input, the GPT-5.x family convention used
+    # by every non-pro gpt-5.x row (5.6-sol 5.00/0.50, 5.6-terra 2.50/0.25,
+    # 5.6-luna 1.00/0.10, 5.5 5.00/0.50, 5.4 2.50/0.25).
+    # ------------------------------------------------------------------
+    "gpt-5-mini": {
+        "input_per_m": Decimal("0.25"),
+        "output_per_m": Decimal("2.00"),
+        "cache_read_per_m": Decimal("0.025"),
+    },
+    # ------------------------------------------------------------------
+    # GPT 5 nano  ($0.05 / $0.40, cache_read $0.005)
+    # Input/output are owner-supplied (Sam, 2026-08-04).
+    # cache_read_per_m $0.005 is INFERRED, NOT owner-supplied: no cached rate was
+    # quoted for this model. Same 0.1x-input family convention as above,
+    # corroborated by Sam's own gpt-5-mini figure (0.025 = 0.1 x 0.25).
+    # Replace with a quoted rate when published.
+    # ------------------------------------------------------------------
+    "gpt-5-nano": {
+        "input_per_m": Decimal("0.05"),
+        "output_per_m": Decimal("0.40"),
+        # INFERRED (0.1x input), not owner-supplied -- see note above.
+        "cache_read_per_m": Decimal("0.005"),
     },
     # ------------------------------------------------------------------
     # o3 Deep Research  ($10.00 / $40.00, cache_read $5.00)
