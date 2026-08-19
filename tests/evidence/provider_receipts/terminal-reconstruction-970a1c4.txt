@@ -1,0 +1,247 @@
+terminal_provenance_version: provider-receipts-terminal-v1
+reconstruction_method: fresh single-branch clone from origin
+tested_candidate_commit: 970a1c4c222dbe7789c8bf093085037973bf9c09
+tested_candidate_tree: 76fb382464787e826948a60337b9fcd8a034d232
+expected_candidate_commit: 970a1c4c222dbe7789c8bf093085037973bf9c09
+expected_origin_ref: refs/heads/qualify-provider-receipts
+origin_remote_hash_at_test: 970a1c4c222dbe7789c8bf093085037973bf9c09
+candidate_reachable_from_origin_ref: true
+production_or_test_code_changed_for_terminalization: false
+package_network_policy: UV_OFFLINE=1
+billable_test_policy: RUN_BILLABLE_OPENAI_INTEGRATION_TESTS=0
+pytest_only_environment: OPENAI_API_KEY=sk-test-clean-reconstruction (known fake non-secret)
+pyright_environment: PYRIGHT_PYTHON_IGNORE_WARNINGS=1
+network_guard: sitecustomize blocks socket.connect, socket.connect_ex, socket.create_connection, and socket.getaddrinfo
+syscall_audit: strace -f -qq -s 256 -e trace=network for every setup/final-check command
+
+environment:
+Linux spark-832a 6.14.0-1015-nvidia #15-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 25 18:02:16 UTC 2025 aarch64 aarch64 aarch64 GNU/Linux
+uv 0.11.21 (aarch64-unknown-linux-gnu)
+Python 3.12.3
+git version 2.43.0
+strace -- version 6.8
+v22.22.1
+
+provenance_commands:
+--- provenance-head ---
+$ git rev-parse HEAD
+exit_code: 0
+stdout:
+970a1c4c222dbe7789c8bf093085037973bf9c09
+stderr:
+<empty>
+--- provenance-tree ---
+$ git rev-parse HEAD^{tree}
+exit_code: 0
+stdout:
+76fb382464787e826948a60337b9fcd8a034d232
+stderr:
+<empty>
+--- provenance-origin-tracking ---
+$ git rev-parse origin/qualify-provider-receipts
+exit_code: 0
+stdout:
+970a1c4c222dbe7789c8bf093085037973bf9c09
+stderr:
+<empty>
+--- provenance-remote-ref ---
+$ git ls-remote origin refs/heads/qualify-provider-receipts
+exit_code: 0
+stdout:
+970a1c4c222dbe7789c8bf093085037973bf9c09	refs/heads/qualify-provider-receipts
+stderr:
+<empty>
+--- provenance-reachable ---
+$ git merge-base --is-ancestor 970a1c4c222dbe7789c8bf093085037973bf9c09 origin/qualify-provider-receipts
+exit_code: 0
+stdout:
+<empty>
+stderr:
+<empty>
+--- provenance-clean ---
+$ git status --porcelain --untracked-files=all
+exit_code: 0
+stdout:
+<empty>
+stderr:
+<empty>
+--- provenance-remote-url ---
+$ git remote get-url origin
+exit_code: 0
+stdout:
+git@github.com:ramparte/amplifier-module-provider-openai.git
+stderr:
+<empty>
+
+guarded_setup_and_final_checks:
+--- uv-sync ---
+$ uv sync --frozen
+exit_code: 0
+started_utc=2026-08-19T21:39:40Z
+ended_utc=2026-08-19T21:39:41Z
+stdout_bytes: 0
+stdout_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stdout:
+<empty>
+stderr_bytes: 1172
+stderr_sha256: bd019d6c8c3ee7de23d1a58bd165c8fddfd4e0b377eba23bf971a4a61ce4b4f1
+stderr:
+Using CPython 3.11.15
+Creating virtual environment at: .venv
+   Building amplifier-module-provider-openai @ file:///home/ramparte/dev/ANext/provider-receipts-terminal-clone.ogdBtl
+      Built amplifier-module-provider-openai @ file:///home/ramparte/dev/ANext/provider-receipts-terminal-clone.ogdBtl
+Prepared 1 package in 343ms
+Installed 36 packages in 262ms
+ + amplifier-core==1.6.0
+ + amplifier-module-provider-openai==1.0.0 (from file:///home/ramparte/dev/ANext/provider-receipts-terminal-clone.ogdBtl)
+ + annotated-types==0.7.0
+ + anyio==4.12.0
+ + certifi==2025.11.12
+ + cffi==2.1.1
+ + click==8.4.1
+ + cryptography==50.0.0
+ + distro==1.9.0
+ + h11==0.16.0
+ + httpcore==1.0.9
+ + httpx==0.28.1
+ + hypothesis==6.165.10
+ + idna==3.15
+ + iniconfig==2.3.0
+ + jiter==0.12.0
+ + nodeenv==1.10.0
+ + openai==2.8.1
+ + packaging==25.0
+ + pluggy==1.6.0
+ + pycparser==3.0
+ + pydantic==2.12.5
+ + pydantic-core==2.41.5
+ + pygments==2.20.0
+ + pyright==1.1.411
+ + pytest==9.0.3
+ + pytest-asyncio==1.3.0
+ + pyyaml==6.0.3
+ + rfc8785==0.1.4
+ + ruff==0.14.10
+ + sniffio==1.3.1
+ + sortedcontainers==2.4.0
+ + tomli==2.4.1
+ + tqdm==4.67.1
+ + typing-extensions==4.15.0
+ + typing-inspection==0.4.2
+network_strace_bytes: 642
+network_strace_sha256: 8671e56020f79062f97338c68169f23fb0793f069107a8490b4e0cdbe7df9656
+--- uv-lock-check ---
+$ uv lock --check
+exit_code: 0
+started_utc=2026-08-19T21:39:41Z
+ended_utc=2026-08-19T21:39:41Z
+stdout_bytes: 0
+stdout_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stdout:
+<empty>
+stderr_bytes: 28
+stderr_sha256: 39b0e13ca6c5150fe74e28c5c7e3a4f1486baded0d2d2cd50ba28aad2b6ec01e
+stderr:
+Resolved 37 packages in 1ms
+network_strace_bytes: 235
+network_strace_sha256: e9fa79d212f1f5ac5a98ba62ef14f318f64b5af9e108addf7aef7a3b36d2e59f
+--- pytest ---
+$ uv run pytest -q
+exit_code: 0
+started_utc=2026-08-19T21:39:41Z
+ended_utc=2026-08-19T21:40:10Z
+stdout_bytes: 832
+stdout_sha256: d420ad8f21e5ae1ae4a4fb0eb31ac047dfd37afad8d2d4c4d6bb14fde46fcc87
+stdout:
+........................................................................ [ 10%]
+........................................................................ [ 20%]
+........................................................................ [ 30%]
+........................................................................ [ 40%]
+........................................................................ [ 50%]
+........................................................................ [ 60%]
+............s........................................................... [ 70%]
+........................................................................ [ 80%]
+........................................................................ [ 90%]
+...................................................................      [100%]
+714 passed, 1 skipped in 28.44s
+stderr_bytes: 0
+stderr_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stderr:
+<empty>
+network_strace_bytes: 60831
+network_strace_sha256: e941a78503969397ef6d65679772c855a37cc789c5e4bcbbf8d13e4d5b691ed3
+--- ruff-check ---
+$ uv run ruff check .
+exit_code: 0
+started_utc=2026-08-19T21:40:10Z
+ended_utc=2026-08-19T21:40:10Z
+stdout_bytes: 19
+stdout_sha256: 82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18
+stdout:
+All checks passed!
+stderr_bytes: 0
+stderr_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stderr:
+<empty>
+network_strace_bytes: 439
+network_strace_sha256: 8ef2cd51f7030fb6f9e4acb1edea14cb4e789ae8763eab4f66ad9805ce0e29db
+--- ruff-format-check ---
+$ uv run ruff format --check .
+exit_code: 0
+started_utc=2026-08-19T21:40:10Z
+ended_utc=2026-08-19T21:40:10Z
+stdout_bytes: 27
+stdout_sha256: b642d2f0cc49caff9e609808fb9c82854fc174b2f54b459a0d09dbe4c0f837ab
+stdout:
+56 files already formatted
+stderr_bytes: 0
+stderr_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stderr:
+<empty>
+network_strace_bytes: 381
+network_strace_sha256: 7045f425f5fddf81a16f04a65fb719c4f91586cdc7bccbc1f14c61a26afaaf18
+--- pyright ---
+$ uv run pyright
+exit_code: 0
+started_utc=2026-08-19T21:40:10Z
+ended_utc=2026-08-19T21:40:12Z
+stdout_bytes: 37
+stdout_sha256: 6d88a1b220adb7a3d62092b6e38431f0b3fe8babe9864fab90e5849766260332
+stdout:
+0 errors, 0 warnings, 0 informations
+stderr_bytes: 0
+stderr_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stderr:
+<empty>
+network_strace_bytes: 2749
+network_strace_sha256: 723d27e7ba9739db369f786c752cfa3a63f4d367a1b90a3b0aa07572573bb10e
+--- compileall ---
+$ uv run python -m compileall -q amplifier_module_provider_openai tests
+exit_code: 0
+started_utc=2026-08-19T21:40:12Z
+ended_utc=2026-08-19T21:40:12Z
+stdout_bytes: 0
+stdout_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stdout:
+<empty>
+stderr_bytes: 0
+stderr_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stderr:
+<empty>
+network_strace_bytes: 235
+network_strace_sha256: 1e267c4f37ccbead7ee49f1ce5f9e1be7d142c29adad76bd97bf14114fa66403
+--- git-diff-check ---
+$ git diff --check
+exit_code: 0
+started_utc=2026-08-19T21:40:12Z
+ended_utc=2026-08-19T21:40:12Z
+stdout_bytes: 0
+stdout_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stdout:
+<empty>
+stderr_bytes: 0
+stderr_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+stderr:
+<empty>
+network_strace_bytes: 0
+network_strace_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855

@@ -1,0 +1,85 @@
+network_syscall_audit_version: provider-receipts-network-v1
+scope: every setup and declared final-check command in terminal-reconstruction.txt
+strace_wrapper: strace -f -qq -s 256 -e trace=network -o <per-command-trace> bash -c <exact-command>
+python_guard_attempt_file_bytes: 0
+python_guard_attempt_file_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+python_guard_attempts: 0
+interpretation: AF_UNIX activity is local process coordination; any AF_INET/AF_INET6 mention or Python guard attempt fails this audit.
+
+--- uv-sync ---
+$ uv sync --frozen
+command_exit_code: 0
+raw_strace_bytes: 642
+raw_strace_sha256: 8671e56020f79062f97338c68169f23fb0793f069107a8490b4e0cdbe7df9656
+network_syscall_counts: socketpair=1
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+--- uv-lock-check ---
+$ uv lock --check
+command_exit_code: 0
+raw_strace_bytes: 235
+raw_strace_sha256: e9fa79d212f1f5ac5a98ba62ef14f318f64b5af9e108addf7aef7a3b36d2e59f
+network_syscall_counts: socketpair=1
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+--- pytest ---
+$ uv run pytest -q
+command_exit_code: 0
+raw_strace_bytes: 60831
+raw_strace_sha256: e941a78503969397ef6d65679772c855a37cc789c5e4bcbbf8d13e4d5b691ed3
+network_syscall_counts: getsockname=624, recvfrom=13, sendto=6, socketpair=314
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+--- ruff-check ---
+$ uv run ruff check .
+command_exit_code: 0
+raw_strace_bytes: 439
+raw_strace_sha256: 8ef2cd51f7030fb6f9e4acb1edea14cb4e789ae8763eab4f66ad9805ce0e29db
+network_syscall_counts: recvfrom=1, socketpair=2
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+--- ruff-format-check ---
+$ uv run ruff format --check .
+command_exit_code: 0
+raw_strace_bytes: 381
+raw_strace_sha256: 7045f425f5fddf81a16f04a65fb719c4f91586cdc7bccbc1f14c61a26afaaf18
+network_syscall_counts: recvfrom=1, socketpair=2
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+--- pyright ---
+$ uv run pyright
+command_exit_code: 0
+raw_strace_bytes: 2749
+raw_strace_sha256: 723d27e7ba9739db369f786c752cfa3a63f4d367a1b90a3b0aa07572573bb10e
+network_syscall_counts: recvfrom=1, setsockopt=24, shutdown=2, socketpair=8
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+--- compileall ---
+$ uv run python -m compileall -q amplifier_module_provider_openai tests
+command_exit_code: 0
+raw_strace_bytes: 235
+raw_strace_sha256: 1e267c4f37ccbead7ee49f1ce5f9e1be7d142c29adad76bd97bf14114fa66403
+network_syscall_counts: socketpair=1
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+--- git-diff-check ---
+$ git diff --check
+command_exit_code: 0
+raw_strace_bytes: 0
+raw_strace_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+network_syscall_counts: none
+AF_INET_or_AF_INET6_matching_lines: 0
+AF_INET_or_AF_INET6_raw_matches:
+<empty>
+
+aggregate_AF_INET_or_AF_INET6_matching_lines: 0
+aggregate_python_guard_attempts: 0
+provider_network_or_DNS_attempts_detected: 0
+audit_result: PASS

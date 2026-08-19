@@ -3,7 +3,9 @@
   "artifacts": {
     "audit_findings": "tests/evidence/provider_receipts/audit-findings.json",
     "checks": "tests/evidence/provider_receipts/final-checks.txt",
-    "clean_reconstruction": "tests/evidence/provider_receipts/clean-reconstruction.txt"
+    "clean_reconstruction": "tests/evidence/provider_receipts/clean-reconstruction.txt",
+    "terminal_reconstruction": "tests/evidence/provider_receipts/terminal-reconstruction-970a1c4.txt",
+    "terminal_network_audit": "tests/evidence/provider_receipts/terminal-network-audit-970a1c4.txt"
   },
   "commands": [
     {
@@ -101,6 +103,59 @@
       "git_diff_check": 0
     },
     "pytest_summary": "714 passed, 1 skipped"
+  },
+  "terminal_provenance": {
+    "version": "provider-receipts-terminal-v1",
+    "candidate_commit": "970a1c4c222dbe7789c8bf093085037973bf9c09",
+    "candidate_tree": "76fb382464787e826948a60337b9fcd8a034d232",
+    "origin_ref": "refs/heads/qualify-provider-receipts",
+    "origin_hash_at_test": "970a1c4c222dbe7789c8bf093085037973bf9c09",
+    "candidate_reachable_from_origin_ref": true,
+    "method": "fresh single-branch clone from origin at the exact pushed candidate",
+    "terminal_commit_policy": "evidence-only child whose parent is candidate_commit",
+    "artifacts": {
+      "terminal_reconstruction": {
+        "path": "tests/evidence/provider_receipts/terminal-reconstruction-970a1c4.txt",
+        "bytes": 8145,
+        "sha256": "6b0a8127e589a34463ed5ec6b457bbfdc8194d6727ab2a3a77f9d374c20ed05a"
+      },
+      "terminal_network_audit": {
+        "path": "tests/evidence/provider_receipts/terminal-network-audit-970a1c4.txt",
+        "bytes": 3102,
+        "sha256": "a2fe3cb392fce23b4c53ea2b6b2d2dd28c308be5097e2eef4c242ba5570001ea"
+      }
+    },
+    "environment": {
+      "platform": "Linux aarch64 6.14.0-1015-nvidia",
+      "uv": "0.11.21",
+      "python_host": "3.12.3",
+      "python_project": "3.11.15",
+      "git": "2.43.0",
+      "strace": "6.8",
+      "node": "22.22.1",
+      "UV_OFFLINE": "1",
+      "RUN_BILLABLE_OPENAI_INTEGRATION_TESTS": "0",
+      "pytest_only_OPENAI_API_KEY": "sk-test-clean-reconstruction (known fake non-secret)",
+      "PYRIGHT_PYTHON_IGNORE_WARNINGS": "1"
+    },
+    "checks": {
+      "uv_sync_frozen": 0,
+      "uv_lock_check": 0,
+      "pytest": 0,
+      "ruff_check": 0,
+      "ruff_format_check": 0,
+      "pyright": 0,
+      "compileall": 0,
+      "git_diff_check": 0,
+      "network_syscall_audit": 0
+    },
+    "pytest_summary": "714 passed, 1 skipped",
+    "network_audit": {
+      "python_guard_attempts": 0,
+      "AF_INET_or_AF_INET6_matching_lines": 0,
+      "provider_network_or_DNS_attempts_detected": 0,
+      "result": "PASS"
+    }
   },
   "notes": [
     "Repository-wide pyright passed after adding a line-scoped pyright ignore for reportGeneralTypeIssues on amplifier_module_provider_openai.__init__._complete_chat_request, suppressing only the complexity diagnostic at the function definition.",
