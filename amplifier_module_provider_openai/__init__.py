@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from collections import defaultdict
@@ -65,8 +66,129 @@ from ._response_handling import extract_reasoning_text
 from ._response_handling import parse_function_call_block
 from ._capabilities import get_capabilities
 from ._cost import compute_cost
+from ._custodian_protocol import (
+    RECEIPT_CAPABILITY,
+    CallContext,
+    CustodianAuthority,
+    CustodianProtocolError,
+    CustodianTransientError,
+    CustodiedRequest,
+    canonical_json,
+)
+from ._receipt_verifier import ReceiptEvidence, ReceiptVerifier
 
 logger = logging.getLogger(__name__)
+
+# Required mode does not permit a provider credential, an Authorization header,
+# or a recognisable private credential to cross the provider/broker boundary.
+# This is intentionally a reject-only guard: receipt documents must bind the
+# exact dispatched request, so redacting it here would make the signed receipt
+# attest to a request that was not actually sent.
+_SECRET_VALUE_PATTERN = re.compile(
+    r"(?:"
+    r"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{12,}\b"
+    r"|-----BEGIN [A-Z ]+PRIVATE KEY-----"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _custodian_authority_from_coordinator(
+    coordinator: ModuleCoordinator | None,
+) -> CustodianAuthority | None:
+    """Resolve only the bootstrap-installed required-mode authority."""
+    if coordinator is None:
+        return None
+    get_capability = getattr(coordinator, "get_capability", None)
+    if not callable(get_capability):
+        return None
+    candidate = get_capability(RECEIPT_CAPABILITY)
+    if candidate is None:
+        return None
+    if not isinstance(candidate, CustodianAuthority):
+        raise CustodianProtocolError(
+            "custodian receipt capability has an invalid trusted-policy type"
+        )
+    return candidate
+
+
+def _append_contributing_receipt(
+    receipt_chain: list[ReceiptEvidence],
+    evidence: ReceiptEvidence,
+) -> None:
+    """Record receipt evidence only for output that remains returnable.
+
+    Required mode has a single logical completion span, but continuations may
+    comprise several API responses.  A logical completion must never silently
+    combine output from different served models or deployments.  The verifier
+    already pins deployment per receipt; repeating the comparison here binds
+    that invariant across the complete output chain before another segment is
+    accumulated.
+    """
+    if receipt_chain:
+        first = receipt_chain[0]
+        if evidence.served_model != first.served_model:
+            raise CustodianProtocolError(
+                "required receipt mode refuses a logical completion with "
+                "inconsistent served models"
+            )
+        if evidence.deployment != first.deployment:
+            raise CustodianProtocolError(
+                "required receipt mode refuses a logical completion with "
+                "inconsistent deployments"
+            )
+    receipt_chain.append(evidence)
+
+
+class _ImmutableReceiptRecord(dict[str, str]):
+    """JSON-compatible receipt record that cannot be mutated after creation."""
+
+    def __init__(self, values: dict[str, str]) -> None:
+        dict.__init__(self, values)
+
+    @staticmethod
+    def _immutable(*_: Any, **__: Any) -> None:
+        raise TypeError("receipt chain evidence is immutable")
+
+    __setitem__ = _immutable  # type: ignore[assignment]
+    __delitem__ = _immutable  # type: ignore[assignment]
+    __ior__ = _immutable  # type: ignore[assignment]
+    clear = _immutable  # type: ignore[assignment]
+    pop = _immutable  # type: ignore[assignment]
+    popitem = _immutable  # type: ignore[assignment]
+    setdefault = _immutable  # type: ignore[assignment]
+    update = _immutable  # type: ignore[assignment]
+
+
+def _receipt_chain_metadata(
+    evidence: list[ReceiptEvidence],
+) -> tuple[dict[str, str], ...]:
+    """Return copied, primitive-only, ordered receipt-chain evidence.
+
+    The outer tuple makes the completed chain append-proof.  Its records are
+    deliberately constructed from frozen verifier evidence rather than raw
+    response data, so neither broker-provided response objects nor raw bytes
+    are exposed through response metadata or events.
+    """
+    return tuple(
+        _ImmutableReceiptRecord(
+            {
+                "receipt_id": item.receipt_id,
+                "receipt_hash": item.receipt_hash,
+                "response_id": item.response_id,
+                "served_model": item.served_model,
+                "status": item.status,
+                "call_id": item.call_id,
+                "logical_span_id": item.logical_span_id,
+                "endpoint": item.endpoint,
+                "deployment": item.deployment,
+            }
+        )
+        for item in evidence
+    )
+
 
 # ---------------------------------------------------------------------------
 # Process-wide concurrency gate
@@ -119,6 +241,13 @@ class OpenAIChatResponse(ChatResponse):
 async def mount(coordinator: ModuleCoordinator, config: dict[str, Any] | None = None):
     """Mount the OpenAI provider."""
     config = config or {}
+    configured_mode = config.get("receipt_mode", "off")
+    if configured_mode not in (None, "off"):
+        raise ValueError(
+            "receipt_mode is trusted evaluation policy, not provider configuration"
+        )
+
+    authority = _custodian_authority_from_coordinator(coordinator)
 
     _totals: dict = {"cost_usd": None, "has_data": False}
 
@@ -127,15 +256,23 @@ async def mount(coordinator: ModuleCoordinator, config: dict[str, Any] | None = 
             _totals["cost_usd"] = (_totals["cost_usd"] or Decimal("0")) + cost
             _totals["has_data"] = True
 
-    # Get API key from config or environment
-    api_key = config.get("api_key") or os.environ.get("OPENAI_API_KEY")
+    # Required mode never consumes a provider credential. The broker owns
+    # credentials and egress; off mode preserves historic API-key behavior.
+    api_key = (
+        None
+        if authority is not None
+        else config.get("api_key") or os.environ.get("OPENAI_API_KEY")
+    )
 
-    if not api_key:
+    if not api_key and authority is None:
         logger.warning("No API key found for OpenAI provider")
         return None
 
     provider = OpenAIProvider(
-        api_key=api_key, config=config, coordinator=coordinator, add_cost=_add_cost
+        api_key=api_key,
+        config=config,
+        coordinator=coordinator,
+        add_cost=_add_cost,
     )
     await coordinator.mount("providers", provider, name="openai")
 
@@ -600,6 +737,26 @@ class OpenAIProvider:
         self._client: AsyncOpenAI | None = client  # Lazy init if None
         self.config = config or {}
         self.coordinator = coordinator
+        configured_mode = self.config.get("receipt_mode", "off")
+        if configured_mode not in (None, "off"):
+            raise CustodianProtocolError(
+                "receipt_mode is trusted coordinator policy, not provider configuration"
+            )
+        self._custodian_authority = _custodian_authority_from_coordinator(coordinator)
+        if self._custodian_authority is not None:
+            if api_key is not None or client is not None:
+                raise CustodianProtocolError(
+                    "required receipt mode forbids provider credentials and direct clients"
+                )
+            if self.config.get("api_key") is not None:
+                raise CustodianProtocolError(
+                    "required receipt mode forbids provider credentials and direct clients"
+                )
+        self._receipt_verifier = (
+            ReceiptVerifier(self._custodian_authority)
+            if self._custodian_authority is not None
+            else None
+        )
 
         # One-shot flag set by the compaction hook handlers registered in
         # mount(). When the context manager compacts (or a swapped context
@@ -770,6 +927,15 @@ class OpenAIProvider:
         # response before returning, matching what the Anthropic provider does.
         # Set to False to use the blocking create() path (useful for tests / compat).
         self.use_streaming = self.config.get("use_streaming", True)
+        # Required mode is deliberately a complete-response protocol.  Never
+        # permit the ordinary SDK stream transport to become a second egress
+        # boundary merely because normal-mode configuration defaults to it.
+        if self.receipt_mode_required:
+            if self.config.get("use_streaming") is True:
+                raise CustodianProtocolError(
+                    "streaming is unsupported in required receipt mode"
+                )
+            self.use_streaming = False
 
         # Retry configuration — delegates to shared retry_with_backoff() from amplifier-core.
         self._retry_config = RetryConfig(
@@ -809,6 +975,10 @@ class OpenAIProvider:
     @property
     def client(self) -> AsyncOpenAI:
         """Lazily initialize the OpenAI client on first access."""
+        if self.receipt_mode_required:
+            raise CustodianProtocolError(
+                "direct OpenAI client access is forbidden in required receipt mode"
+            )
         if self._client is None:
             if self._api_key is None:
                 raise ValueError("api_key or client must be provided for API calls")
@@ -816,6 +986,128 @@ class OpenAIProvider:
                 api_key=self._api_key, base_url=self.base_url, max_retries=0
             )
         return self._client
+
+    @property
+    def receipt_mode_required(self) -> bool:
+        """Whether trusted coordinator policy has activated fail-closed mode."""
+        return self._custodian_authority is not None
+
+    def _required_call_context(self, logical_span_id: str) -> CallContext:
+        """Read lineage only from the coordinator and trusted authority."""
+        authority = self._custodian_authority
+        if authority is None or self.coordinator is None:
+            raise CustodianProtocolError(
+                "required custodian policy or coordinator is unavailable"
+            )
+        session_id = getattr(self.coordinator, "session_id", None)
+        parent_id = getattr(self.coordinator, "parent_id", None)
+        if not isinstance(session_id, str) or not session_id:
+            raise CustodianProtocolError(
+                "trusted coordinator session lineage is unavailable"
+            )
+        if parent_id is not None and (not isinstance(parent_id, str) or not parent_id):
+            raise CustodianProtocolError(
+                "trusted coordinator parent lineage is invalid"
+            )
+        return CallContext(
+            evaluation_id=authority.evaluation_id,
+            root_session_id=authority.root_session_id,
+            session_id=session_id,
+            parent_session_id=parent_id,
+            logical_span_id=logical_span_id,
+            call_id=str(uuid.uuid4()),
+            route_lease_digest=authority.route_lease_digest,
+        )
+
+    @staticmethod
+    def _contains_secret(value: Any) -> bool:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if key.lower() in {
+                    "api_key",
+                    "authorization",
+                    "password",
+                    "secret",
+                    "token",
+                }:
+                    return True
+                if OpenAIProvider._contains_secret(nested):
+                    return True
+        elif isinstance(value, (list, tuple)):
+            return any(OpenAIProvider._contains_secret(item) for item in value)
+        elif isinstance(value, str):
+            return _SECRET_VALUE_PATTERN.search(value) is not None
+        return False
+
+    def _validate_required_dispatch(
+        self,
+        params: dict[str, Any],
+        *,
+        background_mode: bool,
+        kwargs: dict[str, Any],
+        request_metadata: Any,
+    ) -> None:
+        """Reject paths whose ordering cannot prove receipt-before-use."""
+        if not self.receipt_mode_required:
+            return
+        if self.base_url is not None:
+            raise CustodianProtocolError(
+                "custom base_url is forbidden in required receipt mode"
+            )
+        if (
+            background_mode
+            or kwargs.get("retrieve")
+            or kwargs.get("stream") is True
+            or (
+                isinstance(request_metadata, dict)
+                and (
+                    request_metadata.get("stream") is True
+                    or request_metadata.get("retrieve")
+                    or request_metadata.get("background")
+                )
+            )
+        ):
+            raise CustodianProtocolError(
+                "background, retrieve, and streaming are unsupported"
+            )
+        if _params_declare_computer_tool(params):
+            raise CustodianProtocolError(
+                "computer-use is unsupported in required receipt mode"
+            )
+        if self._contains_secret(params):
+            raise CustodianProtocolError(
+                "custodied request contains a secret-shaped field"
+            )
+        # Prove trusted lineage exists before emitting even the request event.
+        self._required_call_context(str(uuid.uuid4()))
+
+    async def _custodied_create(
+        self,
+        params: dict[str, Any],
+        *,
+        logical_span_id: str,
+        evidence: list[ReceiptEvidence],
+        timeout_seconds: float,
+    ) -> Any:
+        """Broker one non-streaming Responses API attempt and verify before parsing."""
+        authority = self._custodian_authority
+        verifier = self._receipt_verifier
+        if authority is None or verifier is None:
+            raise CustodianProtocolError(
+                "custodian client is unavailable in required mode"
+            )
+        context = self._required_call_context(logical_span_id)
+        request = CustodiedRequest(
+            context=context,
+            canonical_request=canonical_json(params),
+            timeout_seconds=timeout_seconds,
+        )
+        response = await asyncio.wait_for(
+            authority.client.create(request), timeout=timeout_seconds
+        )
+        raw, receipt_evidence = verifier.verify(request, response)
+        evidence.append(receipt_evidence)
+        return _RawResponseObject(raw)
 
     @staticmethod
     def _is_cloudflare_challenge(error: openai.APIStatusError) -> bool:
@@ -1515,7 +1807,7 @@ class OpenAIProvider:
                 ) from e
             return _RawResponseObject(body)
 
-    async def _complete_chat_request(
+    async def _complete_chat_request(  # pyright: ignore[reportGeneralTypeIssues]
         self, request: ChatRequest, **kwargs
     ) -> ChatResponse:
         """Handle ChatRequest format with developer message conversion.
@@ -1977,6 +2269,13 @@ class OpenAIProvider:
             if caps_for_auto.default_reasoning_effort is not None:
                 params["reasoning"] = {"summary": "auto"}
 
+        self._validate_required_dispatch(
+            params,
+            background_mode=background_mode,
+            kwargs=kwargs,
+            request_metadata=getattr(request, "metadata", None),
+        )
+
         # Emit llm:request event
         if self.coordinator and hasattr(self.coordinator, "hooks"):
             request_payload: dict[str, Any] = {
@@ -1989,11 +2288,13 @@ class OpenAIProvider:
                 "thinking_budget": thinking_budget,
                 "background_mode": background_mode,
             }
-            if self.raw:
+            if self.raw and not self.receipt_mode_required:
                 request_payload["raw"] = redact_secrets(params)
             await self.coordinator.hooks.emit("llm:request", request_payload)
 
         start_time = time.time()
+        logical_span_id = str(uuid.uuid4())
+        receipt_evidence: list[ReceiptEvidence] = []
 
         # Use appropriate timeout for background mode (deep research can take minutes)
         effective_timeout = self.background_timeout if background_mode else self.timeout
@@ -2014,10 +2315,28 @@ class OpenAIProvider:
         _use_streaming = self.use_streaming
         if isinstance(_meta, dict) and _meta.get("stream") is False:
             _use_streaming = False
+        # Required mode never opens an SDK stream. The custodian receives and
+        # receipts one complete request before this provider sees response bytes.
+        if self.receipt_mode_required:
+            _use_streaming = False
 
         # Background mode (deep-research polling) does not produce token events;
         # disable the stream-event loop for that path.
         supports_streaming = not background_mode
+
+        async def _create_nonstream(
+            call_params: dict[str, Any], timeout_seconds: float
+        ) -> Any:
+            if self.receipt_mode_required:
+                return await self._custodied_create(
+                    call_params,
+                    logical_span_id=logical_span_id,
+                    evidence=receipt_evidence,
+                    timeout_seconds=timeout_seconds,
+                )
+            return await asyncio.wait_for(
+                self._create_response(call_params), timeout=timeout_seconds
+            )
 
         async def _do_complete():
             """Single API call attempt with SDK → kernel error translation."""
@@ -2079,6 +2398,8 @@ class OpenAIProvider:
                 ) from e
 
             try:
+                if self.receipt_mode_required:
+                    return await _create_nonstream(params, effective_timeout)
                 if _use_streaming:
                     # Streaming path — chunked HTTP transport prevents timeouts on
                     # large context requests. The event loop emits contract events
@@ -2125,8 +2446,12 @@ class OpenAIProvider:
 
                                         if et == "response.output_item.added":
                                             idx = event.output_index
-                                            item_type = getattr(
-                                                event.item, "type", None
+                                            item_type = str(
+                                                getattr(
+                                                    getattr(event, "item", None),
+                                                    "type",
+                                                    "",
+                                                )
                                             )
                                             block_type = {
                                                 "message": "text",
@@ -2252,10 +2577,7 @@ class OpenAIProvider:
                         raise
                 else:
                     # Non-streaming path — preserved for tests and backward compat.
-                    return await asyncio.wait_for(
-                        self._create_response(params),
-                        timeout=effective_timeout,
-                    )
+                    return await _create_nonstream(params, effective_timeout)
             except openai.RateLimitError as e:
                 retry_after = None
                 if hasattr(e, "response") and e.response is not None:
@@ -2419,6 +2741,12 @@ class OpenAIProvider:
                     provider=self.name,
                     retryable=True,
                 ) from e
+            except CustodianTransientError as e:
+                raise kernel_errors.LLMError(
+                    "custodian transport failed",
+                    provider=self.name,
+                    retryable=True,
+                ) from e
             except kernel_errors.LLMError:
                 raise  # Already translated, don't double-wrap
             except openai.APIError as e:
@@ -2468,7 +2796,18 @@ class OpenAIProvider:
                     provider=self.name,
                     retryable=True,
                 ) from e
+            except CustodianProtocolError:
+                # Verification failures are deterministic and must preserve
+                # their precise reason; the outer handler emits only an error
+                # event before propagating them.
+                raise
             except Exception as e:
+                if self.receipt_mode_required:
+                    raise kernel_errors.LLMError(
+                        "custodian request or receipt verification failed",
+                        provider=self.name,
+                        retryable=False,
+                    ) from e
                 body = getattr(e, "body", None)
                 if body is not None:
                     error_msg = json.dumps(body)
@@ -2555,6 +2894,11 @@ class OpenAIProvider:
                 self._retry_config,
                 on_retry=_on_retry,
             )
+            # `receipt_evidence` contains every verified attempt.  Keep a
+            # separate chain for only the receipts whose output is still
+            # eligible to reach the caller; a truncation retry below replaces
+            # rather than extends its earlier output.
+            contributing_receipts = list(receipt_evidence)
 
             elapsed_ms = int((time.time() - start_time) * 1000)
 
@@ -2606,6 +2950,10 @@ class OpenAIProvider:
 
                     # Poll for updated status
                     try:
+                        if not isinstance(response_id, str) or not response_id:
+                            raise RuntimeError(
+                                "background response did not provide a response ID"
+                            )
                         response = await self.client.responses.retrieve(response_id)
                     except Exception as poll_error:
                         logger.error(
@@ -2684,18 +3032,26 @@ class OpenAIProvider:
                             )
                         params["max_output_tokens"] = cap_tokens
                         retry_start = time.time()
-                        final_response = await asyncio.wait_for(
-                            self._create_response(params),
-                            timeout=self.timeout,
-                        )
+                        final_response = await _create_nonstream(params, self.timeout)
                         elapsed_ms += int((time.time() - retry_start) * 1000)
                         # Nothing was executed from the truncated attempt;
-                        # replace the accumulated output wholesale.
+                        # replace the accumulated output and its evidence
+                        # wholesale.  The discarded segment must not appear
+                        # as provenance for the returned completion.
                         accumulated_output = (
                             list(final_response.output)
                             if hasattr(final_response, "output")
                             else []
                         )
+                        if self.receipt_mode_required:
+                            if not receipt_evidence:
+                                raise CustodianProtocolError(
+                                    "required receipt mode has no verified retry receipt"
+                                )
+                            contributing_receipts.clear()
+                            _append_contributing_receipt(
+                                contributing_receipts, receipt_evidence[-1]
+                            )
                         continue
                     raise FunctionCallTruncationError(
                         f"Response truncated mid-function_call and cannot be "
@@ -2798,18 +3154,42 @@ class OpenAIProvider:
                 # Make continuation call
                 try:
                     continue_start = time.time()
-                    final_response = await asyncio.wait_for(
-                        self._create_response(continue_params),
-                        timeout=self.timeout,
+                    final_response = await _create_nonstream(
+                        continue_params, self.timeout
                     )
                     continue_elapsed = int((time.time() - continue_start) * 1000)
                     elapsed_ms += continue_elapsed
+
+                    if self.receipt_mode_required:
+                        if not receipt_evidence:
+                            raise CustodianProtocolError(
+                                "required receipt mode has no verified continuation receipt"
+                            )
+                        # Reject a served-model/deployment change before
+                        # accumulating any output from that response.
+                        _append_contributing_receipt(
+                            contributing_receipts, receipt_evidence[-1]
+                        )
 
                     # Accumulate output from continuation
                     if hasattr(final_response, "output"):
                         accumulated_output.extend(final_response.output)
 
+                except CustodianProtocolError:
+                    # Preserve a fail-closed receipt or cross-segment
+                    # consistency violation.  Earlier output is still never
+                    # returned, and the outer handler emits only its constant
+                    # policy-failure event payload.
+                    raise
                 except Exception as e:
+                    if self.receipt_mode_required:
+                        # Never return an earlier, verified partial response
+                        # when the next required continuation did not produce
+                        # a verified receipt.  Do not let a broker-controlled
+                        # exception reach event payloads either.
+                        raise CustodianProtocolError(
+                            "custodian continuation failed before a verified response"
+                        ) from e
                     logger.error(
                         f"[PROVIDER] Continuation call {continuation_count} failed: {e}. "
                         f"Returning partial response from {continuation_count} continuation(s)"
@@ -2826,6 +3206,18 @@ class OpenAIProvider:
 
             # Use the final response and accumulated output for conversion
             response = final_response
+            if (
+                self.receipt_mode_required
+                and getattr(response, "status", None) == "incomplete"
+            ):
+                raise CustodianProtocolError(
+                    "required receipt mode refuses an incomplete response after continuations"
+                )
+            final_receipt = contributing_receipts[-1] if contributing_receipts else None
+            if self.receipt_mode_required and final_receipt is None:
+                raise CustodianProtocolError(
+                    "required receipt mode has no verified final receipt"
+                )
 
             # Convert to ChatResponse FIRST (before emitting llm:response)
             # so event usage fields come from the canonical ChatResponse
@@ -2837,6 +3229,23 @@ class OpenAIProvider:
             else:
                 # Use existing conversion for normal (non-continued) responses
                 chat_response = self._convert_to_chat_response(response)
+            if final_receipt is not None:
+                receipt_metadata = {
+                    "receipt_id": final_receipt.receipt_id,
+                    "receipt_hash": final_receipt.receipt_hash,
+                    "response_id": final_receipt.response_id,
+                    "call_id": final_receipt.call_id,
+                    "logical_span_id": final_receipt.logical_span_id,
+                    "endpoint": final_receipt.endpoint,
+                    "deployment": final_receipt.deployment,
+                    "served_model": final_receipt.served_model,
+                    "model_source": "custodian-signed-response",
+                    "receipt_chain": _receipt_chain_metadata(contributing_receipts),
+                }
+                chat_response.metadata = {
+                    **(chat_response.metadata or {}),
+                    **receipt_metadata,
+                }
 
             # Emit llm:response event using canonical usage fields from chat_response
             if self.coordinator and hasattr(self.coordinator, "hooks"):
@@ -2869,7 +3278,9 @@ class OpenAIProvider:
                     )
                 response_event: dict[str, Any] = {
                     "provider": self.name,
-                    "model": params["model"],
+                    "model": final_receipt.served_model
+                    if final_receipt
+                    else params["model"],
                     "usage": event_usage,
                     "status": "ok",
                     "duration_ms": elapsed_ms,
@@ -2877,7 +3288,23 @@ class OpenAIProvider:
                     if continuation_count > 0
                     else None,
                 }
-                if self.raw:
+                if final_receipt is not None:
+                    response_event.update(
+                        {
+                            "response_id": final_receipt.response_id,
+                            "receipt_id": final_receipt.receipt_id,
+                            "receipt_hash": final_receipt.receipt_hash,
+                            "call_id": final_receipt.call_id,
+                            "logical_span_id": final_receipt.logical_span_id,
+                            "endpoint": final_receipt.endpoint,
+                            "deployment": final_receipt.deployment,
+                            "model_source": "custodian-signed-response",
+                            "receipt_chain": _receipt_chain_metadata(
+                                contributing_receipts
+                            ),
+                        }
+                    )
+                if self.raw and not self.receipt_mode_required:
                     response_event["raw"] = redact_secrets(response.model_dump())
                 if captured_rate_limit_info:
                     response_event["rate_limits"] = captured_rate_limit_info
@@ -2898,6 +3325,26 @@ class OpenAIProvider:
                         "status": "error",
                         "duration_ms": elapsed_ms,
                         "error": error_msg,
+                        "provider": self.name,
+                        "model": params["model"],
+                    },
+                )
+            raise
+
+        except CustodianProtocolError:
+            # A verification or policy failure must remain fail-closed and
+            # never be collapsed into a generic success-looking response.  The
+            # payload is deliberately constant: a malformed broker artifact
+            # must not be able to inject receipt/body/error contents into
+            # observable events.
+            elapsed_ms = int((time.time() - start_time) * 1000)
+            if self.coordinator and hasattr(self.coordinator, "hooks"):
+                await self.coordinator.hooks.emit(
+                    "llm:response",
+                    {
+                        "status": "error",
+                        "duration_ms": elapsed_ms,
+                        "error": "custodian receipt verification or policy failure",
                         "provider": self.name,
                         "model": params["model"],
                     },

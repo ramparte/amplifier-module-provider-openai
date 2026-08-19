@@ -1,0 +1,112 @@
+$ uv run python -m ruff --version
+exit_code: 0
+stdout:
+ruff 0.14.10
+stderr:
+<empty>
+
+$ uv run python -m pyright --version
+exit_code: 0
+stdout:
+pyright 1.1.411
+stderr:
+<empty>
+
+$ uv run pytest -q
+exit_code: 0
+stdout:
+........................................................................ [ 10%]
+........................................................................ [ 20%]
+........................................................................ [ 30%]
+........................................................................ [ 40%]
+........................................................................ [ 50%]
+........................................................................ [ 60%]
+............s........................................................... [ 70%]
+........................................................................ [ 80%]
+........................................................................ [ 90%]
+..................................................................       [100%]
+713 passed, 1 skipped in 38.69s
+stderr:
+<empty>
+
+$ uv run ruff check .
+exit_code: 0
+stdout:
+All checks passed!
+stderr:
+<empty>
+
+$ uv run ruff format --check .
+exit_code: 0
+stdout:
+56 files already formatted
+stderr:
+<empty>
+
+$ uv run pyright
+exit_code: 0
+stdout:
+0 errors, 0 warnings, 0 informations
+stderr:
+<empty>
+
+$ uv run python -m compileall -q amplifier_module_provider_openai tests
+exit_code: 0
+stdout:
+<empty>
+stderr:
+<empty>
+
+$ grep -nE 'responses\.with_raw_response\.create|responses\.create|responses\.stream|responses\.retrieve|_custodied_create|receipt_mode_required|direct OpenAI client' amplifier_module_provider_openai/__init__.py
+exit_code: 0
+stdout:
+567:    `client.responses.with_raw_response.create(**params)`'s return type
+600:    keeps calling `client.responses.create()` directly and unchanged.
+848:        # Streaming flag — when True (default), uses client.responses.stream() with
+857:        if self.receipt_mode_required:
+902:        if self.receipt_mode_required:
+904:                "direct OpenAI client access is forbidden in required receipt mode"
+915:    def receipt_mode_required(self) -> bool:
+975:        if not self.receipt_mode_required:
+1008:    async def _custodied_create(
+1670:        """Call `client.responses.create(**params)`.
+1678:        `ResponseComputerToolCall`, so `client.responses.create()`'s automatic
+1687:        `client.responses.create()` directly, unchanged, so this fallback
+1704:            return await self.client.responses.create(**params)
+1706:        raw_response = await self.client.responses.with_raw_response.create(**params)
+2215:            if self.raw and not self.receipt_mode_required:
+2244:        if self.receipt_mode_required:
+2254:            if self.receipt_mode_required:
+2255:                return await self._custodied_create(
+2325:                if self.receipt_mode_required:
+2352:                            async with self.client.responses.stream(**params) as stream:
+2729:                if self.receipt_mode_required:
+2876:                        response = await self.client.responses.retrieve(response_id)
+3076:                    if self.receipt_mode_required:
+3101:                self.receipt_mode_required
+3108:            if self.receipt_mode_required and final_receipt is None:
+3194:                if self.raw and not self.receipt_mode_required:
+stderr:
+<empty>
+
+$ grep -nE 'required mode reached the direct SDK boundary|direct OpenAI client|streaming is unsupported|background, retrieve, and streaming|custodian-signed-response|RUN_BILLABLE_OPENAI_INTEGRATION_TESTS|test_required_mode_rejects_configured_sdk_streaming_before_dispatch' tests/test_required_custodian_mode.py tests/test_streaming.py tests/test_image_support.py
+exit_code: 0
+stdout:
+tests/test_required_custodian_mode.py:206:        raise AssertionError("required mode reached the direct SDK boundary")
+tests/test_required_custodian_mode.py:222:    assert result.metadata["model_source"] == "custodian-signed-response"
+tests/test_required_custodian_mode.py:227:    assert success[0]["model_source"] == "custodian-signed-response"
+tests/test_required_custodian_mode.py:230:    with pytest.raises(CustodianProtocolError, match="direct OpenAI client"):
+tests/test_required_custodian_mode.py:247:    assert result.metadata["model_source"] == "custodian-signed-response"
+tests/test_required_custodian_mode.py:403:        ({}, {"stream": True}, {}, "background, retrieve, and streaming"),
+tests/test_required_custodian_mode.py:404:        ({}, {"background": True}, {}, "background, retrieve, and streaming"),
+tests/test_required_custodian_mode.py:405:        ({}, {"retrieve": True}, {}, "background, retrieve, and streaming"),
+tests/test_required_custodian_mode.py:406:        ({}, {}, {"stream": True}, "background, retrieve, and streaming"),
+tests/test_required_custodian_mode.py:407:        ({}, {}, {"background": True}, "background, retrieve, and streaming"),
+tests/test_required_custodian_mode.py:408:        ({}, {}, {"retrieve": True}, "background, retrieve, and streaming"),
+tests/test_required_custodian_mode.py:428:def test_required_mode_rejects_configured_sdk_streaming_before_dispatch() -> None:
+tests/test_required_custodian_mode.py:429:    with pytest.raises(CustodianProtocolError, match="streaming is unsupported"):
+tests/test_image_support.py:198:    Requires both RUN_BILLABLE_OPENAI_INTEGRATION_TESTS=1 and
+tests/test_image_support.py:203:    if os.environ.get("RUN_BILLABLE_OPENAI_INTEGRATION_TESTS") != "1":
+tests/test_image_support.py:205:            "set RUN_BILLABLE_OPENAI_INTEGRATION_TESTS=1 to permit a billable integration test"
+stderr:
+<empty>

@@ -413,7 +413,9 @@ def test_stream_text_block_events_in_order():
     ]
 
     # Exact order: block_start, block_delta, block_end
-    assert len(stream_events) == 3, f"Expected 3 stream events, got {len(stream_events)}"
+    assert len(stream_events) == 3, (
+        f"Expected 3 stream events, got {len(stream_events)}"
+    )
 
     name0, p0 = stream_events[0]
     assert name0 == "llm:stream_block_start"
@@ -623,7 +625,9 @@ def test_stream_disabled_via_metadata_no_stream_events():
     provider.client.responses.create.assert_awaited_once()
 
     stream_events = [
-        name for name, _ in fake_coordinator.hooks.events if name.startswith("llm:stream_")
+        name
+        for name, _ in fake_coordinator.hooks.events
+        if name.startswith("llm:stream_")
     ]
     assert stream_events == [], f"Expected no stream events, got: {stream_events}"
 
@@ -701,9 +705,13 @@ def test_stream_no_abort_when_no_delta_emitted():
         asyncio.run(provider.complete(_simple_request()))
 
     aborted = [
-        name for name, _ in fake_coordinator.hooks.events if name == "llm:stream_aborted"
+        name
+        for name, _ in fake_coordinator.hooks.events
+        if name == "llm:stream_aborted"
     ]
-    assert aborted == [], f"stream_aborted must not fire without a prior delta, got {aborted}"
+    assert aborted == [], (
+        f"stream_aborted must not fire without a prior delta, got {aborted}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -847,7 +855,9 @@ def test_stream_incomplete_event_recovers_response():
 
     # Recovery is not an abort: llm:stream_aborted must NOT fire.
     aborted = [
-        name for name, _ in fake_coordinator.hooks.events if name == "llm:stream_aborted"
+        name
+        for name, _ in fake_coordinator.hooks.events
+        if name == "llm:stream_aborted"
     ]
     assert aborted == [], f"recovery must not emit stream_aborted, got {aborted}"
 

@@ -9,7 +9,9 @@ authors = [
     { name = "Microsoft MADE:Explorations Team" },
 ]
 dependencies = [
+    "cryptography>=50.0.0",
     "openai>=1.0.0",
+    "rfc8785>=0.1.4",
 ]
 
 [project.entry-points."amplifier.modules"]
@@ -37,9 +39,20 @@ testpaths = ["tests"]
 addopts = "--import-mode=importlib"
 asyncio_mode = "strict"
 
+[tool.pyright]
+include = ["amplifier_module_provider_openai"]
+exclude = ["tests", ".venv"]
+stubPath = "tests/typings"
+typeCheckingMode = "basic"
+reportAttributeAccessIssue = "none"
+reportOptionalMemberAccess = "none"
+reportMissingModuleSource = "none"
+
 [dependency-groups]
 dev = [
     "amplifier-core>=1.6.0",
+    "hypothesis>=6.0",
+    "pyright>=1.1.411",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.3.0",
     "ruff>=0.14.10",

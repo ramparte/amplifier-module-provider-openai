@@ -193,11 +193,17 @@ async def test_image_vision_integration_with_real_api(test_image_base64):
     - Real API call with vision
     - Response parsing
 
-    Requires OPENAI_API_KEY environment variable.
-    Skip if not available (unit tests still validate conversion logic).
+    This is deliberately opt-in because a normal test run must never create a
+    billable request merely because a developer has OPENAI_API_KEY exported.
+    Requires both RUN_BILLABLE_OPENAI_INTEGRATION_TESTS=1 and
+    OPENAI_API_KEY. Unit tests validate conversion logic otherwise.
     """
     import os
 
+    if os.environ.get("RUN_BILLABLE_OPENAI_INTEGRATION_TESTS") != "1":
+        pytest.skip(
+            "set RUN_BILLABLE_OPENAI_INTEGRATION_TESTS=1 to permit a billable integration test"
+        )
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         pytest.skip("OPENAI_API_KEY not set - skipping integration test")

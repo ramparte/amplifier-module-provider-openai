@@ -1,0 +1,51 @@
+{
+  "findings": [
+    {
+      "finding_id": "multi-receipt-continuation-provenance",
+      "reviewer_session_id": "0000000000000000-7f106889e08c4ffb_anchors-explorer",
+      "status": "fixed",
+      "risk": "A continued completion could combine verified output from different served models while exposing only the final receipt and model.",
+      "remediation": "Required mode now emits an immutable, raw-free receipt_chain containing copied verifier evidence for every output-contributing segment and rejects a logical completion whose served model or deployment changes before it returns output.",
+      "regressions": [
+        "test_required_mode_uses_fresh_attempt_ids_and_shared_span_for_continuation",
+        "test_required_mode_rejects_mixed_served_models_before_returning_output",
+        "test_required_mode_retries_truncated_function_call_through_custodian"
+      ],
+      "verification": [
+        {
+          "command": "uv run pytest tests/test_required_custodian_mode.py tests/test_custodian_receipts.py -q",
+          "exit_code": 0,
+          "stdout": "67 passed in 0.37s"
+        },
+        {
+          "command": "uv run ruff check amplifier_module_provider_openai/__init__.py tests/test_required_custodian_mode.py && uv run ruff format --check amplifier_module_provider_openai/__init__.py tests/test_required_custodian_mode.py",
+          "exit_code": 0,
+          "stdout": "All checks passed!\n2 files already formatted"
+        },
+        {
+          "command": "uv run pyright amplifier_module_provider_openai/_custodian_protocol.py amplifier_module_provider_openai/_receipt_verifier.py tests/test_required_custodian_mode.py",
+          "exit_code": 0,
+          "stdout": "0 errors, 0 warnings, 0 informations"
+        }
+      ]
+    }
+  ],
+  "independent_rereview": {
+    "reviewer_session_id": "0000000000000000-4ffeeb8f06c34fde_anchors-explorer",
+    "status": "pass",
+    "unresolved_findings": 0,
+    "summary": "Independent re-review found no unresolved provider-side bypass after the mixed-model continuation remediation.",
+    "verification": [
+      {
+        "command": "PYTHONPATH=. .venv/bin/pytest -q tests/test_required_custodian_mode.py::test_required_mode_rejects_mixed_served_models_before_returning_output",
+        "exit_code": 0,
+        "stdout": ".                                                                        [100%]\n1 passed in 0.08s"
+      },
+      {
+        "command": "PYTHONPATH=. .venv/bin/pytest -q tests/test_required_custodian_mode.py tests/test_custodian_receipts.py",
+        "exit_code": 0,
+        "stdout": "...................................................................      [100%]\n67 passed in 0.37s"
+      }
+    ]
+  }
+}

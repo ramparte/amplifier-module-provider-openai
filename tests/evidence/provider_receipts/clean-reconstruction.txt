@@ -1,0 +1,124 @@
+clean_reconstruction_commit: fb5ee9b4aa951aed60e20f363cc0dca04c31215c
+clean_reconstruction_method: detached git worktree
+package_network_policy: UV_OFFLINE=1
+model_api_policy: no model/API calls permitted
+billable_test_policy: RUN_BILLABLE_OPENAI_INTEGRATION_TESTS=0
+pytest_only_environment: OPENAI_API_KEY=sk-test-clean-reconstruction
+pytest_environment_note: clearly fake non-secret key supplied only so mocked off-mode structural fixtures can mount; egress is socket-blocked and syscall-audited
+pyright_environment_note: PYRIGHT_PYTHON_IGNORE_WARNINGS=1 disables the wrapper update check so type checking is offline
+network_guard: Python socket connect/connect_ex/getaddrinfo blocked for every command; every command audited with strace network syscalls
+
+$ uv sync --frozen
+exit_code: 0
+stdout:
+<empty>
+stderr:
+Using CPython 3.11.15
+Creating virtual environment at: .venv
+   Building amplifier-module-provider-openai @ file:///home/ramparte/dev/ANext/provider-receipts-final-clean.3IiX1W
+      Built amplifier-module-provider-openai @ file:///home/ramparte/dev/ANext/provider-receipts-final-clean.3IiX1W
+Prepared 1 package in 400ms
+Installed 36 packages in 326ms
+ + amplifier-core==1.6.0
+ + amplifier-module-provider-openai==1.0.0 (from file:///home/ramparte/dev/ANext/provider-receipts-final-clean.3IiX1W)
+ + annotated-types==0.7.0
+ + anyio==4.12.0
+ + certifi==2025.11.12
+ + cffi==2.1.1
+ + click==8.4.1
+ + cryptography==50.0.0
+ + distro==1.9.0
+ + h11==0.16.0
+ + httpcore==1.0.9
+ + httpx==0.28.1
+ + hypothesis==6.165.10
+ + idna==3.15
+ + iniconfig==2.3.0
+ + jiter==0.12.0
+ + nodeenv==1.10.0
+ + openai==2.8.1
+ + packaging==25.0
+ + pluggy==1.6.0
+ + pycparser==3.0
+ + pydantic==2.12.5
+ + pydantic-core==2.41.5
+ + pygments==2.20.0
+ + pyright==1.1.411
+ + pytest==9.0.3
+ + pytest-asyncio==1.3.0
+ + pyyaml==6.0.3
+ + rfc8785==0.1.4
+ + ruff==0.14.10
+ + sniffio==1.3.1
+ + sortedcontainers==2.4.0
+ + tomli==2.4.1
+ + tqdm==4.67.1
+ + typing-extensions==4.15.0
+ + typing-inspection==0.4.2
+network_attempts_detected: 0
+
+$ uv lock --check
+exit_code: 0
+stdout:
+<empty>
+stderr:
+Resolved 37 packages in 1ms
+network_attempts_detected: 0
+
+$ uv run pytest -q
+exit_code: 0
+stdout:
+........................................................................ [ 10%]
+........................................................................ [ 20%]
+........................................................................ [ 30%]
+........................................................................ [ 40%]
+........................................................................ [ 50%]
+........................................................................ [ 60%]
+............s........................................................... [ 70%]
+........................................................................ [ 80%]
+........................................................................ [ 90%]
+...................................................................      [100%]
+714 passed, 1 skipped in 35.02s
+stderr:
+<empty>
+network_attempts_detected: 0
+
+$ uv run ruff check .
+exit_code: 0
+stdout:
+All checks passed!
+stderr:
+<empty>
+network_attempts_detected: 0
+
+$ uv run ruff format --check .
+exit_code: 0
+stdout:
+56 files already formatted
+stderr:
+<empty>
+network_attempts_detected: 0
+
+$ uv run pyright
+exit_code: 0
+stdout:
+0 errors, 0 warnings, 0 informations
+stderr:
+<empty>
+network_attempts_detected: 0
+
+$ uv run python -m compileall -q amplifier_module_provider_openai tests
+exit_code: 0
+stdout:
+<empty>
+stderr:
+<empty>
+network_attempts_detected: 0
+
+$ git diff --check
+exit_code: 0
+stdout:
+<empty>
+stderr:
+<empty>
+network_attempts_detected: 0

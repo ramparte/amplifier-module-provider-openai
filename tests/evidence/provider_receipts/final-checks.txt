@@ -1,0 +1,58 @@
+$ uv lock --check
+exit_code: 0
+stdout:
+<empty>
+stderr:
+Resolved 37 packages in 0.91ms
+
+$ uv run pytest -q
+exit_code: 0
+stdout:
+........................................................................ [ 10%]
+........................................................................ [ 20%]
+........................................................................ [ 30%]
+........................................................................ [ 40%]
+........................................................................ [ 50%]
+........................................................................ [ 60%]
+............s........................................................... [ 70%]
+........................................................................ [ 80%]
+........................................................................ [ 90%]
+...................................................................      [100%]
+714 passed, 1 skipped in 34.11s
+stderr:
+<empty>
+
+$ uv run ruff check .
+exit_code: 0
+stdout:
+All checks passed!
+stderr:
+<empty>
+
+$ uv run ruff format --check .
+exit_code: 0
+stdout:
+56 files already formatted
+stderr:
+<empty>
+
+$ uv run pyright
+exit_code: 0
+stdout:
+0 errors, 0 warnings, 0 informations
+stderr:
+<empty>
+
+$ uv run python -m compileall -q amplifier_module_provider_openai tests
+exit_code: 0
+stdout:
+<empty>
+stderr:
+<empty>
+
+$ git diff --check
+exit_code: 0
+stdout:
+<empty>
+stderr:
+<empty>

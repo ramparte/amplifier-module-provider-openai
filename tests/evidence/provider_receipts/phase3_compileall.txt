@@ -1,0 +1,1 @@
+$ uv run python -m compileall -q amplifier_module_provider_openai tests

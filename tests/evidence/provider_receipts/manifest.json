@@ -1,0 +1,109 @@
+{
+  "phase": "final",
+  "artifacts": {
+    "audit_findings": "tests/evidence/provider_receipts/audit-findings.json",
+    "checks": "tests/evidence/provider_receipts/final-checks.txt",
+    "clean_reconstruction": "tests/evidence/provider_receipts/clean-reconstruction.txt"
+  },
+  "commands": [
+    {
+      "id": "uv-lock-check",
+      "command": "uv lock --check",
+      "purpose": "final-verification",
+      "exit_code": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 31,
+      "stderr_sha256": "d866bde94c3919a79d052d9954b5506e58f80c46319c68ac75e7f9708298e540"
+    },
+    {
+      "id": "pytest",
+      "command": "uv run pytest -q",
+      "purpose": "final-verification",
+      "exit_code": 0,
+      "stdout_bytes": 832,
+      "stdout_sha256": "dc2271a8fec45537f2bd5dfe0a8c9416f94c58a4cedbbb6b4fb3f1df3c111cb4",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ruff-check",
+      "command": "uv run ruff check .",
+      "purpose": "final-verification",
+      "exit_code": 0,
+      "stdout_bytes": 19,
+      "stdout_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ruff-format-check",
+      "command": "uv run ruff format --check .",
+      "purpose": "final-verification",
+      "exit_code": 0,
+      "stdout_bytes": 27,
+      "stdout_sha256": "b642d2f0cc49caff9e609808fb9c82854fc174b2f54b459a0d09dbe4c0f837ab",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "pyright",
+      "command": "uv run pyright",
+      "purpose": "final-verification",
+      "exit_code": 0,
+      "stdout_bytes": 37,
+      "stdout_sha256": "6d88a1b220adb7a3d62092b6e38431f0b3fe8babe9864fab90e5849766260332",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "compileall",
+      "command": "uv run python -m compileall -q amplifier_module_provider_openai tests",
+      "purpose": "final-verification",
+      "exit_code": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "git-diff-check",
+      "command": "git diff --check",
+      "purpose": "final-verification",
+      "exit_code": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "clean_reconstruction": {
+    "commit": "fb5ee9b4aa951aed60e20f363cc0dca04c31215c",
+    "method": "detached git worktree",
+    "evidence_bytes": 3632,
+    "evidence_sha256": "9a37df47639675631b8f7cfc45cb0df495f99f21ca51194e554270ba8a2eaada",
+    "environment": {
+      "UV_OFFLINE": "1",
+      "RUN_BILLABLE_OPENAI_INTEGRATION_TESTS": "0",
+      "pytest_only_OPENAI_API_KEY": "sk-test-clean-reconstruction",
+      "PYRIGHT_PYTHON_IGNORE_WARNINGS": "1"
+    },
+    "network_guard": "Python socket connect/connect_ex/getaddrinfo blocked and every command syscall-audited with strace",
+    "network_attempts_detected": 0,
+    "checks": {
+      "uv_sync_frozen": 0,
+      "uv_lock_check": 0,
+      "pytest": 0,
+      "ruff_check": 0,
+      "ruff_format_check": 0,
+      "pyright": 0,
+      "compileall": 0,
+      "git_diff_check": 0
+    },
+    "pytest_summary": "714 passed, 1 skipped"
+  },
+  "notes": [
+    "Repository-wide pyright passed after adding a line-scoped pyright ignore for reportGeneralTypeIssues on amplifier_module_provider_openai.__init__._complete_chat_request, suppressing only the complexity diagnostic at the function definition.",
+    "The independent re-review session 0000000000000000-4ffeeb8f06c34fde_anchors-explorer is recorded in audit-findings.json with unresolved_findings=0."
+  ]
+}
