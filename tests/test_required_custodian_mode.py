@@ -232,6 +232,18 @@ def test_required_mode_brokers_and_verifies_before_success_event() -> None:
         _ = provider.client
 
 
+def test_v1_required_mode_allows_explicit_none_api_key() -> None:
+    provider, broker, _ = _required_provider(
+        [_response(response_id="resp-explicit-none-key")],
+        config={"api_key": None},
+    )
+
+    result = asyncio.run(provider.complete(_request()))
+
+    assert result.metadata["response_id"] == "resp-explicit-none-key"
+    assert len(broker.requests) == 1
+
+
 def test_required_mode_preserves_verified_receipt_metadata_when_raw_is_false() -> None:
     provider, broker, coordinator = _required_provider(
         [_response(response_id="resp-raw-false")]

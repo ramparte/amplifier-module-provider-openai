@@ -3,7 +3,7 @@ OpenAI provider module for Amplifier.
 Integrates with OpenAI's Responses API.
 """
 
-__all__ = ["mount", "OpenAIProvider"]
+__all__ = ["OpenAIProvider", "create_custodian_authority_v2", "mount"]
 
 # Amplifier module metadata
 __amplifier_module_type__ = "provider"
@@ -17,54 +17,51 @@ import re
 import time
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeVar, cast
 
 import openai
-from pydantic import ValidationError
-
-from amplifier_core import ConfigField
-from amplifier_core import ModelInfo
-from amplifier_core import ModuleCoordinator
-from amplifier_core import ProviderInfo
-from amplifier_core import TextContent
-from amplifier_core import ThinkingContent
-from amplifier_core import ToolCallContent
+from amplifier_core import (
+    ConfigField,
+    ModelInfo,
+    ModuleCoordinator,
+    ProviderInfo,
+    TextContent,
+    ThinkingContent,
+    ToolCallContent,
+)
 from amplifier_core import llm_errors as kernel_errors
 from amplifier_core.events import PROVIDER_RETRY
+from amplifier_core.message_models import ChatRequest, ChatResponse, ToolCall
 from amplifier_core.models import HookResult
 from amplifier_core.utils import redact_secrets
-from amplifier_core.message_models import ChatRequest
-from amplifier_core.message_models import ChatResponse
-from amplifier_core.message_models import ToolCall
 from amplifier_core.utils.retry import RetryConfig, retry_with_backoff
 from openai import AsyncOpenAI
+from pydantic import ValidationError
 
-from ._constants import BACKGROUND_POLLING_STATUSES
-from ._constants import BACKGROUND_STATUS_FAILED
-from ._constants import DEFAULT_BACKGROUND_TIMEOUT
-from ._constants import DEFAULT_MAX_TOKENS
-from ._constants import DEFAULT_MODEL
-from ._constants import DEFAULT_POLL_INTERVAL
-from ._constants import DEFAULT_REASONING_SUMMARY
-from ._constants import DEFAULT_TIMEOUT
-from ._constants import DEFAULT_PROMPT_CACHE_RETENTION
-from ._constants import DEFAULT_TRUNCATION
-from ._constants import DEEP_RESEARCH_MODELS
-from ._constants import MAX_CONTINUATION_ATTEMPTS
-from ._constants import METADATA_INCOMPLETE_REASON
-from ._constants import METADATA_REASONING_ITEMS
-from ._constants import METADATA_RESPONSE_ID
-from ._constants import METADATA_STATUS
-from ._constants import NATIVE_TOOL_TYPES
-from ._constants import RESPONSE_CHAIN_INVALIDATED
-from ._constants import RESPONSE_NOT_FOUND_ERROR_CODES
-from ._response_handling import FunctionCallTruncationError
-from ._response_handling import convert_response_with_accumulated_output
-from ._response_handling import describe_incomplete_function_calls
-from ._response_handling import extract_reasoning_text
-from ._response_handling import parse_function_call_block
 from ._capabilities import get_capabilities
+from ._constants import (
+    BACKGROUND_POLLING_STATUSES,
+    BACKGROUND_STATUS_FAILED,
+    DEEP_RESEARCH_MODELS,
+    DEFAULT_BACKGROUND_TIMEOUT,
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_MODEL,
+    DEFAULT_POLL_INTERVAL,
+    DEFAULT_PROMPT_CACHE_RETENTION,
+    DEFAULT_REASONING_SUMMARY,
+    DEFAULT_TIMEOUT,
+    DEFAULT_TRUNCATION,
+    MAX_CONTINUATION_ATTEMPTS,
+    METADATA_INCOMPLETE_REASON,
+    METADATA_REASONING_ITEMS,
+    METADATA_RESPONSE_ID,
+    METADATA_STATUS,
+    NATIVE_TOOL_TYPES,
+    RESPONSE_CHAIN_INVALIDATED,
+    RESPONSE_NOT_FOUND_ERROR_CODES,
+)
 from ._cost import compute_cost
 from ._custodian_protocol import (
     RECEIPT_CAPABILITY,
@@ -75,9 +72,34 @@ from ._custodian_protocol import (
     CustodiedRequest,
     canonical_json,
 )
+from ._custodian_protocol_v2 import (
+    RECEIPT_CAPABILITY_V2,
+    AbortRequestV2,
+    CustodianAuthorityV2,
+    CustodiedRequestV2,
+    DispatchReservationV2,
+    ReleaseEnvelopeIdentityV2,
+    ReleaseRequestV2,
+    V2CallScope,
+    canonical_released_response_hash,
+    create_custodian_authority_v2,
+)
 from ._receipt_verifier import ReceiptEvidence, ReceiptVerifier
+from ._receipt_verifier_v2 import (
+    ReceiptEvidenceV2,
+    ReceiptVerifierV2,
+    ReleaseEvidenceV2,
+)
+from ._response_handling import (
+    FunctionCallTruncationError,
+    convert_response_with_accumulated_output,
+    describe_incomplete_function_calls,
+    extract_reasoning_text,
+    parse_function_call_block,
+)
 
 logger = logging.getLogger(__name__)
+_AuthorityT = TypeVar("_AuthorityT")
 
 # Required mode does not permit a provider credential, an Authorization header,
 # or a recognisable private credential to cross the provider/broker boundary.
@@ -95,23 +117,139 @@ _SECRET_VALUE_PATTERN = re.compile(
 )
 
 
-def _custodian_authority_from_coordinator(
+def _capability_from_coordinator(
     coordinator: ModuleCoordinator | None,
-) -> CustodianAuthority | None:
-    """Resolve only the bootstrap-installed required-mode authority."""
+    capability: str,
+    authority_type: type[_AuthorityT],
+    *,
+    require_exact_type: bool,
+    invalid_type_message: str,
+) -> _AuthorityT | None:
+    """Resolve a bootstrap-installed authority without weakening its type policy."""
     if coordinator is None:
         return None
     get_capability = getattr(coordinator, "get_capability", None)
     if not callable(get_capability):
         return None
-    candidate = get_capability(RECEIPT_CAPABILITY)
+    candidate = get_capability(capability)
     if candidate is None:
         return None
-    if not isinstance(candidate, CustodianAuthority):
-        raise CustodianProtocolError(
+    if (
+        type(candidate) is not authority_type
+        if require_exact_type
+        else not isinstance(candidate, authority_type)
+    ):
+        raise CustodianProtocolError(invalid_type_message)
+    return cast(_AuthorityT, candidate)
+
+
+def _custodian_authority_from_coordinator(
+    coordinator: ModuleCoordinator | None,
+) -> CustodianAuthority | None:
+    """Resolve only the bootstrap-installed required-mode authority."""
+    return _capability_from_coordinator(
+        coordinator,
+        RECEIPT_CAPABILITY,
+        CustodianAuthority,
+        require_exact_type=False,
+        invalid_type_message=(
             "custodian receipt capability has an invalid trusted-policy type"
+        ),
+    )
+
+
+def _custodian_authority_v2_from_coordinator(
+    coordinator: ModuleCoordinator | None,
+) -> CustodianAuthorityV2 | None:
+    """Resolve V2 first and accept only the exact provider-owned authority type."""
+    return _capability_from_coordinator(
+        coordinator,
+        RECEIPT_CAPABILITY_V2,
+        CustodianAuthorityV2,
+        require_exact_type=True,
+        invalid_type_message=(
+            "V2 custodian receipt capability has an invalid trusted-policy type"
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class _ResolvedCustodianPolicy:
+    """One mount-time snapshot of mutually exclusive custodian policy."""
+
+    activation: str
+    v1: CustodianAuthority | None
+    v2: CustodianAuthorityV2 | None
+
+    def __post_init__(self) -> None:
+        if self.activation not in ("off", "required-v2"):
+            raise CustodianProtocolError("receipt_mode is invalid")
+        if self.v1 is not None and self.v2 is not None:
+            raise CustodianProtocolError(
+                "custodian policy versions are mutually exclusive"
+            )
+
+
+@dataclass(frozen=True)
+class _PendingV2Dispatch:
+    """Provider-owned pairing of verified evidence and mutable dispatch state."""
+
+    receipt: ReceiptEvidenceV2
+    reservation: DispatchReservationV2
+
+    def abort_request(self) -> AbortRequestV2:
+        return AbortRequestV2(
+            scope=self.receipt.scope,
+            release_number=self.reservation.release_number,
+            receipt_hash=self.receipt.receipt_hash,
+            broker_call_id=self.receipt.broker_call_id,
+            broker_span_id=self.receipt.broker_span_id,
+            broker_sequence=self.receipt.broker_sequence,
         )
-    return candidate
+
+
+def _v2_release_provenance(
+    receipt: ReceiptEvidenceV2, release: ReleaseEvidenceV2
+) -> dict[str, Any]:
+    """Build the one externally visible projection of verified V2 provenance."""
+    return {
+        "receipt_id": receipt.receipt_id,
+        "receipt_hash": receipt.receipt_hash,
+        "broker_call_id": receipt.broker_call_id,
+        "broker_span_id": receipt.broker_span_id,
+        "broker_sequence": receipt.broker_sequence,
+        "response_id": receipt.response_id,
+        "served_model": receipt.served_model,
+        "model_source": "custodian-v2-signed-response",
+        "released_response_hash": release.released_response_hash,
+        "release_ack_hash": release.release_ack_hash,
+        "release_number": release.release_number,
+        "run_closure_hash": release.run_closure_hash,
+    }
+
+
+def _resolved_custodian_policy_from_coordinator(
+    coordinator: ModuleCoordinator | None, activation: str = "off"
+) -> _ResolvedCustodianPolicy:
+    """Resolve trusted policy exactly once for a provider instance.
+
+    Capability registries may be dynamic.  Once mounting begins, a later
+    lookup must not downgrade an observed V2 policy to V1 or activate a
+    capability that was absent from the mount-time snapshot.
+    """
+
+    if activation == "required-v2":
+        v2 = _custodian_authority_v2_from_coordinator(coordinator)
+        if v2 is None:
+            raise CustodianProtocolError(
+                "required-v2 mode requires an exact mounted V2 custodian authority"
+            )
+        return _ResolvedCustodianPolicy(activation="required-v2", v1=None, v2=v2)
+    return _ResolvedCustodianPolicy(
+        activation="off",
+        v1=_custodian_authority_from_coordinator(coordinator),
+        v2=None,
+    )
 
 
 def _append_contributing_receipt(
@@ -242,18 +380,21 @@ async def mount(coordinator: ModuleCoordinator, config: dict[str, Any] | None = 
     """Mount the OpenAI provider."""
     config = config or {}
     configured_mode = config.get("receipt_mode", "off")
-    if configured_mode not in (None, "off"):
+    if configured_mode not in (None, "off", "required-v2"):
         raise ValueError(
-            "receipt_mode is trusted evaluation policy, not provider configuration"
+            "receipt_mode must be 'off' or the pinned fail-closed 'required-v2'"
         )
 
-    authority = _custodian_authority_from_coordinator(coordinator)
+    policy = _resolved_custodian_policy_from_coordinator(
+        coordinator, "required-v2" if configured_mode == "required-v2" else "off"
+    )
+    authority = policy.v2 or policy.v1
 
     _totals: dict = {"cost_usd": None, "has_data": False}
 
     def _add_cost(cost) -> None:
         if cost is not None:
-            _totals["cost_usd"] = (_totals["cost_usd"] or Decimal("0")) + cost
+            _totals["cost_usd"] = (_totals["cost_usd"] or Decimal(0)) + cost
             _totals["has_data"] = True
 
     # Required mode never consumes a provider credential. The broker owns
@@ -273,6 +414,7 @@ async def mount(coordinator: ModuleCoordinator, config: dict[str, Any] | None = 
         config=config,
         coordinator=coordinator,
         add_cost=_add_cost,
+        _resolved_custodian_policy=policy,
     )
     await coordinator.mount("providers", provider, name="openai")
 
@@ -300,7 +442,7 @@ async def mount(coordinator: ModuleCoordinator, config: dict[str, Any] | None = 
         ):
             try:
                 coordinator.hooks.on(_compaction_event, _on_compaction)
-            except Exception as sub_err:  # pragma: no cover - defensive
+            except Exception as sub_err:  # noqa: BLE001  # pragma: no cover - defensive
                 logger.warning(
                     "[PROVIDER] Could not subscribe to '%s' for compaction "
                     "chain reset: %s",
@@ -727,34 +869,93 @@ class OpenAIProvider:
         coordinator: ModuleCoordinator | None = None,
         client: AsyncOpenAI | None = None,
         add_cost=None,
+        _resolved_custodian_policy: _ResolvedCustodianPolicy | None = None,
     ):
         """Initialize OpenAI provider with Responses API client.
 
         The SDK client is created lazily on first use, allowing get_info()
         to work without valid credentials.
         """
-        self._api_key = api_key
-        self._client: AsyncOpenAI | None = client  # Lazy init if None
         self.config = config or {}
         self.coordinator = coordinator
         configured_mode = self.config.get("receipt_mode", "off")
-        if configured_mode not in (None, "off"):
+        if configured_mode not in (None, "off", "required-v2"):
             raise CustodianProtocolError(
-                "receipt_mode is trusted coordinator policy, not provider configuration"
+                "receipt_mode must be 'off' or the pinned fail-closed 'required-v2'"
             )
-        self._custodian_authority = _custodian_authority_from_coordinator(coordinator)
-        if self._custodian_authority is not None:
+        policy = (
+            _resolved_custodian_policy_from_coordinator(
+                coordinator,
+                "required-v2" if configured_mode == "required-v2" else "off",
+            )
+            if _resolved_custodian_policy is None
+            else _resolved_custodian_policy
+        )
+        if type(policy) is not _ResolvedCustodianPolicy:
+            raise CustodianProtocolError(
+                "custodian policy snapshot has an invalid type"
+            )
+        if configured_mode == "required-v2":
+            if (
+                policy.activation != "required-v2"
+                or policy.v1 is not None
+                or policy.v2 is None
+            ):
+                raise CustodianProtocolError(
+                    "required-v2 mode requires its original V2 policy snapshot"
+                )
+        elif policy.activation != "off":
+            raise CustodianProtocolError(
+                "optional mode cannot use a required-V2 policy snapshot"
+            )
+        self._custodian_authority_v2 = policy.v2
+        self._custodian_authority = policy.v1
+        if configured_mode == "required-v2" and self._custodian_authority_v2 is None:
+            raise CustodianProtocolError(
+                "required-v2 mode requires an exact mounted V2 custodian authority"
+            )
+        if self.receipt_mode_required:
             if api_key is not None or client is not None:
                 raise CustodianProtocolError(
                     "required receipt mode forbids provider credentials and direct clients"
                 )
-            if self.config.get("api_key") is not None:
+            if (
+                self.receipt_mode_v2_required
+                and "api_key" in self.config
+                or not self.receipt_mode_v2_required
+                and self.config.get("api_key") is not None
+            ):
                 raise CustodianProtocolError(
                     "required receipt mode forbids provider credentials and direct clients"
                 )
+        if self.receipt_mode_v2_required:
+            if "base_url" in self.config:
+                raise CustodianProtocolError(
+                    "custom base_url is forbidden in V2 required receipt mode"
+                )
+            if any(
+                name in self.config
+                for name in ("fallback_provider", "fallback_providers")
+            ):
+                raise CustodianProtocolError(
+                    "fallback providers are forbidden in V2 required receipt mode"
+                )
+            # A required V2 provider has no SDK egress configuration.  It
+            # deliberately does not retain any caller-supplied credential,
+            # base URL, or client after policy resolution.
+            self._api_key = None
+            self._client: AsyncOpenAI | None = None
+        else:
+            self._api_key = api_key
+            self._client = client
         self._receipt_verifier = (
             ReceiptVerifier(self._custodian_authority)
             if self._custodian_authority is not None
+            else None
+        )
+        self._receipt_verifier_v2 = (
+            ReceiptVerifierV2(self._custodian_authority_v2)
+            if self._custodian_authority_v2 is not None
             else None
         )
 
@@ -770,10 +971,14 @@ class OpenAIProvider:
         self._reset_chain_on_next_request = False
 
         # Configuration with sensible defaults (from _constants.py - single source of truth)
-        self.base_url = self.config.get(
-            "base_url", None
-        )  # Optional custom endpoint (None = OpenAI default)
-        self.default_model = self.config.get("default_model", DEFAULT_MODEL)
+        self.base_url = (
+            None if self.receipt_mode_v2_required else self.config.get("base_url", None)
+        )
+        self.default_model = (
+            self._custodian_authority_v2.requested_model
+            if self._custodian_authority_v2 is not None
+            else self.config.get("default_model", DEFAULT_MODEL)
+        )
         # P5: no fixed 4096 default. None = derive per request from the
         # model's capability max_output_tokens (mirrors provider-anthropic,
         # which defaults to its capability table). An explicit config value
@@ -906,6 +1111,14 @@ class OpenAIProvider:
             self.enable_response_chaining: str | bool = "auto"
         else:
             self.enable_response_chaining = bool(raw_chain)
+        if self.receipt_mode_v2_required:
+            if self.enable_state or self.enable_response_chaining is True:
+                raise CustodianProtocolError(
+                    "response retrieval and continuation are unsupported in V2 required mode"
+                )
+            # Do not permit the normal-mode automatic reasoning-chain default
+            # to make a stateful V2 request on a later turn.
+            self.enable_response_chaining = False
 
         # Deep research / background mode configuration
         self.poll_interval = self.config.get("poll_interval", DEFAULT_POLL_INTERVAL)
@@ -990,17 +1203,39 @@ class OpenAIProvider:
     @property
     def receipt_mode_required(self) -> bool:
         """Whether trusted coordinator policy has activated fail-closed mode."""
-        return self._custodian_authority is not None
+        return (
+            self._custodian_authority is not None
+            or self._custodian_authority_v2 is not None
+        )
 
-    def _required_call_context(self, logical_span_id: str) -> CallContext:
-        """Read lineage only from the coordinator and trusted authority."""
-        authority = self._custodian_authority
-        if authority is None or self.coordinator is None:
+    @property
+    def receipt_mode_v2_required(self) -> bool:
+        """Whether exact V2 capability resolution activated V2 fail-closed mode."""
+        return self._custodian_authority_v2 is not None
+
+    def _event_hooks(self) -> Any | None:
+        """Return the optional coordinator event registry."""
+
+        if self.coordinator is None:
+            return None
+        return getattr(self.coordinator, "hooks", None)
+
+    def _normal_mode_hooks(self) -> Any | None:
+        """Return event hooks only when ordinary-mode emission is permitted."""
+
+        if self.receipt_mode_v2_required:
+            return None
+        return self._event_hooks()
+
+    def _trusted_session_lineage(self) -> tuple[str, str | None]:
+        """Read and validate the coordinator-owned session lineage once."""
+        coordinator = self.coordinator
+        if coordinator is None:
             raise CustodianProtocolError(
-                "required custodian policy or coordinator is unavailable"
+                "trusted coordinator session lineage is unavailable"
             )
-        session_id = getattr(self.coordinator, "session_id", None)
-        parent_id = getattr(self.coordinator, "parent_id", None)
+        session_id = getattr(coordinator, "session_id", None)
+        parent_id = getattr(coordinator, "parent_id", None)
         if not isinstance(session_id, str) or not session_id:
             raise CustodianProtocolError(
                 "trusted coordinator session lineage is unavailable"
@@ -1009,6 +1244,16 @@ class OpenAIProvider:
             raise CustodianProtocolError(
                 "trusted coordinator parent lineage is invalid"
             )
+        return session_id, parent_id
+
+    def _required_call_context(self, logical_span_id: str) -> CallContext:
+        """Read lineage only from the coordinator and trusted authority."""
+        authority = self._custodian_authority
+        if authority is None or self.coordinator is None:
+            raise CustodianProtocolError(
+                "required custodian policy or coordinator is unavailable"
+            )
+        session_id, parent_id = self._trusted_session_lineage()
         return CallContext(
             evaluation_id=authority.evaluation_id,
             root_session_id=authority.root_session_id,
@@ -1017,6 +1262,24 @@ class OpenAIProvider:
             logical_span_id=logical_span_id,
             call_id=str(uuid.uuid4()),
             route_lease_digest=authority.route_lease_digest,
+        )
+
+    def _required_scope_v2(self) -> V2CallScope:
+        """Read V2 scope from coordinator/authority without creating call identity."""
+        authority = self._custodian_authority_v2
+        if authority is None or self.coordinator is None:
+            raise CustodianProtocolError(
+                "V2 custodian policy or coordinator is unavailable"
+            )
+        session_id, parent_id = self._trusted_session_lineage()
+        return V2CallScope(
+            evaluation_id=authority.evaluation_id,
+            root_session_id=authority.root_session_id,
+            session_id=session_id,
+            parent_session_id=parent_id,
+            evaluation_policy_digest=authority.evaluation_policy_digest,
+            broker_channel_id=authority.broker_channel_id,
+            broker_lease_id=authority.broker_lease_id,
         )
 
     @staticmethod
@@ -1054,6 +1317,34 @@ class OpenAIProvider:
             raise CustodianProtocolError(
                 "custom base_url is forbidden in required receipt mode"
             )
+        if self.receipt_mode_v2_required:
+            if any(
+                name in kwargs
+                for name in (
+                    "api_key",
+                    "base_url",
+                    "client",
+                    "fallback_provider",
+                    "fallback_providers",
+                    "previous_response_id",
+                )
+            ):
+                raise CustodianProtocolError(
+                    "actor credentials, direct clients, base URLs, and fallbacks "
+                    "are forbidden in V2 required receipt mode"
+                )
+            if (
+                "previous_response_id" in params
+                or params.get("store") is not False
+                or self.enable_state
+                or (
+                    "enable_response_chaining" in kwargs
+                    and kwargs["enable_response_chaining"] is not False
+                )
+            ):
+                raise CustodianProtocolError(
+                    "response retrieval and continuation are unsupported in V2 required mode"
+                )
         if (
             background_mode
             or kwargs.get("retrieve")
@@ -1079,7 +1370,11 @@ class OpenAIProvider:
                 "custodied request contains a secret-shaped field"
             )
         # Prove trusted lineage exists before emitting even the request event.
-        self._required_call_context(str(uuid.uuid4()))
+        # V2 must not generate a provider call/span/sequence identifier.
+        if self.receipt_mode_v2_required:
+            self._required_scope_v2()
+        else:
+            self._required_call_context(str(uuid.uuid4()))
 
     async def _custodied_create(
         self,
@@ -1108,6 +1403,186 @@ class OpenAIProvider:
         raw, receipt_evidence = verifier.verify(request, response)
         evidence.append(receipt_evidence)
         return _RawResponseObject(raw)
+
+    async def _custodied_create_v2(
+        self,
+        params: dict[str, Any],
+        *,
+        timeout_seconds: float,
+    ) -> tuple[_RawResponseObject, _PendingV2Dispatch]:
+        """Broker exactly one V2 create with no provider-generated identity."""
+        authority = self._custodian_authority_v2
+        verifier = self._receipt_verifier_v2
+        if authority is None or verifier is None:
+            raise CustodianProtocolError("V2 custodian client is unavailable")
+        request = CustodiedRequestV2(
+            scope=self._required_scope_v2(),
+            canonical_request=canonical_json(params),
+            timeout_seconds=timeout_seconds,
+        )
+        if request.requested_model != authority.requested_model:
+            raise CustodianProtocolError(
+                "V2 request model does not match the pinned route lease"
+            )
+        reservation = await authority.reserve_dispatch()
+        receipt_evidence: ReceiptEvidenceV2 | None = None
+        try:
+            response = await asyncio.wait_for(
+                authority.client.create(request), timeout=timeout_seconds
+            )
+            raw, receipt_evidence = verifier.verify_receipt(request, response)
+            await authority.record_verified_receipt(
+                reservation, receipt_evidence.receipt_hash
+            )
+            await self._emit_v2_request_event(params, receipt_evidence)
+        except BaseException as error:
+            await authority.abort_dispatch(
+                reservation,
+                AbortRequestV2(
+                    scope=request.scope,
+                    release_number=reservation.release_number,
+                    receipt_hash=receipt_evidence.receipt_hash
+                    if receipt_evidence
+                    else None,
+                    broker_call_id=receipt_evidence.broker_call_id
+                    if receipt_evidence
+                    else None,
+                    broker_span_id=receipt_evidence.broker_span_id
+                    if receipt_evidence
+                    else None,
+                    broker_sequence=receipt_evidence.broker_sequence
+                    if receipt_evidence
+                    else None,
+                ),
+                timeout_seconds=timeout_seconds,
+            )
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            if isinstance(error, CustodianProtocolError):
+                raise
+            # An exception from the broker is post-dispatch.  Do not let the
+            # ordinary OpenAI error handlers classify it as retryable or take
+            # a context-overflow retry path, which would replay this request.
+            raise CustodianProtocolError(
+                "V2 custodian create or receipt verification failed"
+            ) from error
+        if receipt_evidence is None:
+            raise CustodianProtocolError("V2 verified receipt is unavailable")
+        return _RawResponseObject(raw), _PendingV2Dispatch(
+            receipt_evidence, reservation
+        )
+
+    async def _emit_v2_request_event(
+        self, params: dict[str, Any], evidence: ReceiptEvidenceV2
+    ) -> None:
+        """Emit only after a broker reservation is durably receipt-bound."""
+
+        hooks = self._event_hooks()
+        if hooks is None:
+            return
+        await hooks.emit(
+            "llm:request",
+            {
+                "provider": self.name,
+                "model": params["model"],
+                "broker_call_id": evidence.broker_call_id,
+                "broker_span_id": evidence.broker_span_id,
+                "broker_sequence": evidence.broker_sequence,
+                "receipt_hash": evidence.receipt_hash,
+            },
+        )
+
+    async def _commit_v2_release(
+        self,
+        chat_response: ChatResponse,
+        pending: _PendingV2Dispatch,
+        *,
+        timeout_seconds: float,
+    ) -> ReleaseEvidenceV2:
+        """Durably commit a validated released response before it becomes observable."""
+        authority = self._custodian_authority_v2
+        verifier = self._receipt_verifier_v2
+        if authority is None or verifier is None:
+            raise CustodianProtocolError("V2 custodian client is unavailable")
+        receipt = pending.receipt
+        reservation = pending.reservation
+        released_response_hash = canonical_released_response_hash(
+            chat_response,
+            ReleaseEnvelopeIdentityV2(
+                receipt_id=receipt.receipt_id,
+                receipt_hash=receipt.receipt_hash,
+                broker_call_id=receipt.broker_call_id,
+                broker_span_id=receipt.broker_span_id,
+                broker_sequence=receipt.broker_sequence,
+                response_id=receipt.response_id,
+                served_model=receipt.served_model,
+                # ReceiptVerifierV2 only constructs evidence after requiring
+                # the signed API status to be exactly ``completed``.
+                status="completed",
+            ),
+        )
+        result: ReleaseEvidenceV2 | None = None
+        release_token = await authority.claim_release(reservation)
+        request = ReleaseRequestV2(
+            # Bind the durable acknowledgement to the exact trusted scope already
+            # verified in the create receipt, not mutable coordinator state.
+            scope=receipt.scope,
+            receipt_hash=receipt.receipt_hash,
+            broker_call_id=receipt.broker_call_id,
+            broker_span_id=receipt.broker_span_id,
+            broker_sequence=receipt.broker_sequence,
+            release_number=reservation.release_number,
+            released_response_hash=released_response_hash,
+        )
+        try:
+            response = await asyncio.wait_for(
+                authority.client.commit_release(request), timeout=timeout_seconds
+            )
+            if request.release_number == authority.expected_release_count:
+                receipt_manifest, release_manifest = await authority.expected_manifests(
+                    reservation, release_token, response.release_ack_hash
+                )
+                release_evidence = verifier.verify_release(
+                    request,
+                    response,
+                    expected_receipt_manifest=receipt_manifest,
+                    expected_release_manifest=release_manifest,
+                )
+            else:
+                release_evidence = verifier.verify_release(request, response)
+            await authority.complete_release(
+                reservation, release_token, release_evidence.release_ack_hash
+            )
+            result = release_evidence
+        except BaseException as error:
+            # Only the exact release owner can transfer RELEASING to ABORTING.
+            # This atomic transition excludes an ordinary abort while release I/O
+            # owns the reservation.
+            await authority.fail_release_to_abort(
+                reservation,
+                release_token,
+                AbortRequestV2(
+                    receipt.scope,
+                    reservation.release_number,
+                    receipt.receipt_hash,
+                    receipt.broker_call_id,
+                    receipt.broker_span_id,
+                    receipt.broker_sequence,
+                ),
+                timeout_seconds=timeout_seconds,
+            )
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            if isinstance(error, CustodianProtocolError):
+                raise
+            raise CustodianProtocolError(
+                "V2 custodian release verification failed"
+            ) from error
+        if result is None:
+            raise CustodianProtocolError(
+                "V2 release verification produced no acknowledgement"
+            )
+        return result
 
     @staticmethod
     def _is_cloudflare_challenge(error: openai.APIStatusError) -> bool:
@@ -1284,11 +1759,7 @@ class OpenAIProvider:
             )
 
             # Filter to GPT-5+ series models or deep research models
-            if not (
-                model_id.startswith("gpt-5")
-                or model_id.startswith("gpt-6")
-                or is_deep_research
-            ):
+            if not (model_id.startswith(("gpt-5", "gpt-6")) or is_deep_research):
                 continue
 
             # Skip dated versions when filtered (e.g., gpt-5-2025-08-07) - duplicates of aliases
@@ -1543,12 +2014,9 @@ class OpenAIProvider:
                 }
             )
 
-        if (
-            (missing_ids or anomalous_items)
-            and self.coordinator
-            and hasattr(self.coordinator, "hooks")
-        ):
-            await self.coordinator.hooks.emit(
+        hooks = self._normal_mode_hooks()
+        if (missing_ids or anomalous_items) and hooks is not None:
+            await hooks.emit(
                 "provider:chain_pairing_repaired",
                 {
                     "provider": self.name,
@@ -1693,8 +2161,10 @@ class OpenAIProvider:
                         request.messages.insert(next_pos, synthetic_assistant)
                         synthetic_assistant_count += 1
 
-            # Emit observability event
-            if self.coordinator and hasattr(self.coordinator, "hooks"):
+            # Required V2 must not expose an actor-visible event before the
+            # broker durably reserves and receipt-binds this operation.
+            hooks = self._normal_mode_hooks()
+            if hooks is not None:
                 event_data: dict[str, Any] = {
                     "provider": self.name,
                     "repair_count": len(missing),
@@ -1705,7 +2175,7 @@ class OpenAIProvider:
                 }
                 if synthetic_assistant_count > 0:
                     event_data["synthetic_assistant_count"] = synthetic_assistant_count
-                await self.coordinator.hooks.emit(
+                await hooks.emit(
                     "provider:tool_sequence_repaired",
                     event_data,
                 )
@@ -1734,6 +2204,11 @@ class OpenAIProvider:
           2. self.enable_response_chaining       (config)
           3. "auto" → caps.supports_reasoning
         """
+        # V2 accepts one complete broker response. A request-controlled
+        # chaining override must not derive stateful dispatch; validation
+        # separately rejects any attempt to enable it.
+        if self.receipt_mode_v2_required:
+            return False
         override = kwargs.get("enable_response_chaining", self.enable_response_chaining)
         if override is True:
             return True
@@ -2276,8 +2751,11 @@ class OpenAIProvider:
             request_metadata=getattr(request, "metadata", None),
         )
 
-        # Emit llm:request event
-        if self.coordinator and hasattr(self.coordinator, "hooks"):
+        # Required V2 may emit this actor-visible event only after the broker
+        # has reserved and signed an operation.  _custodied_create_v2 emits it
+        # after receipt verification; all other modes preserve historic timing.
+        hooks = self._normal_mode_hooks()
+        if hooks is not None:
             request_payload: dict[str, Any] = {
                 "provider": self.name,
                 "model": params["model"],
@@ -2290,11 +2768,24 @@ class OpenAIProvider:
             }
             if self.raw and not self.receipt_mode_required:
                 request_payload["raw"] = redact_secrets(params)
-            await self.coordinator.hooks.emit("llm:request", request_payload)
+            await hooks.emit("llm:request", request_payload)
 
         start_time = time.time()
-        logical_span_id = str(uuid.uuid4())
+        logical_span_id = None if self.receipt_mode_v2_required else str(uuid.uuid4())
         receipt_evidence: list[ReceiptEvidence] = []
+        pending_v2: _PendingV2Dispatch | None = None
+
+        async def _abort_pending_v2_dispatch() -> None:
+            """Release the authority gate by fail-closing an uncommitted V2 create."""
+
+            authority = self._custodian_authority_v2
+            if authority is None or pending_v2 is None:
+                return
+            await authority.abort_dispatch(
+                pending_v2.reservation,
+                pending_v2.abort_request(),
+                timeout_seconds=effective_timeout,
+            )
 
         # Use appropriate timeout for background mode (deep research can take minutes)
         effective_timeout = self.background_timeout if background_mode else self.timeout
@@ -2327,7 +2818,20 @@ class OpenAIProvider:
         async def _create_nonstream(
             call_params: dict[str, Any], timeout_seconds: float
         ) -> Any:
+            nonlocal pending_v2
+            if self.receipt_mode_v2_required:
+                if pending_v2 is not None:
+                    raise CustodianProtocolError(
+                        "V2 required mode permits exactly one dispatch per logical response"
+                    )
+                response, pending_v2 = await self._custodied_create_v2(
+                    call_params,
+                    timeout_seconds=timeout_seconds,
+                )
+                return response
             if self.receipt_mode_required:
+                if logical_span_id is None:
+                    raise CustodianProtocolError("required logical span is unavailable")
                 return await self._custodied_create(
                     call_params,
                     logical_span_id=logical_span_id,
@@ -2695,8 +3199,13 @@ class OpenAIProvider:
                             invalidated_id,
                             err_code,
                         )
-                        if self.coordinator and hasattr(self.coordinator, "hooks"):
-                            await self.coordinator.hooks.emit(
+                        # Required V2 may not expose actor-visible events
+                        # before broker reservation.  Its request event is
+                        # emitted only by _custodied_create_v2 after receipt
+                        # verification.
+                        hooks = self._normal_mode_hooks()
+                        if hooks is not None:
+                            await hooks.emit(
                                 RESPONSE_CHAIN_INVALIDATED,
                                 {
                                     "provider": self.name,
@@ -2735,7 +3244,7 @@ class OpenAIProvider:
                     status_code=status,
                     retryable=False,
                 ) from e
-            except asyncio.TimeoutError as e:
+            except TimeoutError as e:
                 raise kernel_errors.LLMTimeoutError(
                     f"Request timed out after {effective_timeout}s",
                     provider=self.name,
@@ -2853,7 +3362,15 @@ class OpenAIProvider:
                     _waiting_requests -= 1
                     _active_requests += 1
                     try:
-                        if self.coordinator and hasattr(self.coordinator, "hooks"):
+                        # Required V2 may not expose actor-visible events
+                        # before broker reservation.  Its request event is
+                        # emitted only by _custodied_create_v2 after receipt
+                        # verification.
+                        if (
+                            not self.receipt_mode_v2_required
+                            and self.coordinator
+                            and hasattr(self.coordinator, "hooks")
+                        ):
                             await self.coordinator.hooks.emit(
                                 "provider:concurrency",
                                 {
@@ -2872,7 +3389,11 @@ class OpenAIProvider:
                 # Semaphore disabled (max_concurrent_requests=0) — still log
                 _active_requests += 1
                 try:
-                    if self.coordinator and hasattr(self.coordinator, "hooks"):
+                    if (
+                        not self.receipt_mode_v2_required
+                        and self.coordinator
+                        and hasattr(self.coordinator, "hooks")
+                    ):
                         await self.coordinator.hooks.emit(
                             "provider:concurrency",
                             {
@@ -2889,11 +3410,17 @@ class OpenAIProvider:
                     _active_requests -= 1
 
         try:
-            response = await retry_with_backoff(
-                _do_complete_guarded,
-                self._retry_config,
-                on_retry=_on_retry,
-            )
+            if self.receipt_mode_v2_required:
+                # Once V2 has dispatched to its broker it can never replay the
+                # logical request.  Broker failures are terminal and produce no
+                # output, acknowledgement, cost, or success event.
+                response = await _do_complete_guarded()
+            else:
+                response = await retry_with_backoff(
+                    _do_complete_guarded,
+                    self._retry_config,
+                    on_retry=_on_retry,
+                )
             # `receipt_evidence` contains every verified attempt.  Keep a
             # separate chain for only the receipts whose output is still
             # eligible to reach the caller; a truncation retry below replaces
@@ -2955,7 +3482,7 @@ class OpenAIProvider:
                                 "background response did not provide a response ID"
                             )
                         response = await self.client.responses.retrieve(response_id)
-                    except Exception as poll_error:
+                    except Exception as poll_error:  # noqa: BLE001
                         logger.error(
                             f"[PROVIDER] Failed to poll background request: {poll_error}"
                         )
@@ -2973,6 +3500,14 @@ class OpenAIProvider:
                     if hasattr(response, "error") and response.error:
                         error_msg = f"{error_msg}: {response.error}"
                     raise RuntimeError(error_msg)
+
+            if (
+                self.receipt_mode_v2_required
+                and getattr(response, "status", None) == "incomplete"
+            ):
+                raise CustodianProtocolError(
+                    "V2 required receipt mode refuses incomplete responses and continuations"
+                )
 
             # Handle incomplete responses via auto-continuation
             # OpenAI Responses API may return status="incomplete" with reason like "max_output_tokens"
@@ -3214,7 +3749,19 @@ class OpenAIProvider:
                     "required receipt mode refuses an incomplete response after continuations"
                 )
             final_receipt = contributing_receipts[-1] if contributing_receipts else None
-            if self.receipt_mode_required and final_receipt is None:
+            if self.receipt_mode_v2_required and pending_v2 is None:
+                raise CustodianProtocolError(
+                    "V2 required mode permits exactly one receipt per logical response"
+                )
+            final_pending_v2 = pending_v2
+            final_receipt_v2 = (
+                final_pending_v2.receipt if final_pending_v2 is not None else None
+            )
+            if (
+                self.receipt_mode_required
+                and final_receipt is None
+                and (not self.receipt_mode_v2_required or final_receipt_v2 is None)
+            ):
                 raise CustodianProtocolError(
                     "required receipt mode has no verified final receipt"
                 )
@@ -3229,6 +3776,27 @@ class OpenAIProvider:
             else:
                 # Use existing conversion for normal (non-continued) responses
                 chat_response = self._convert_to_chat_response(response)
+            release_evidence_v2 = None
+            if final_pending_v2 is not None:
+                # V2 commits only the provider-owned strict response envelope.
+                # The ordinary conversion's OpenAI metadata and event-content
+                # projections are not part of that envelope, so do not leave
+                # uncommitted semantics observable on the returned response.
+                chat_response = chat_response.model_copy(
+                    update={"metadata": None, "content_blocks": None}
+                )
+                release_evidence_v2 = await self._commit_v2_release(
+                    chat_response,
+                    final_pending_v2,
+                    timeout_seconds=effective_timeout,
+                )
+                # A successfully released dispatch requires no cleanup if a
+                # later local observer fails.
+                pending_v2 = None
+                # Conversion calculates the immutable usage cost, but V2 makes
+                # it externally observable only after durable release succeeds.
+                if chat_response.usage and chat_response.usage.cost_usd is not None:
+                    self._add_cost(chat_response.usage.cost_usd)
             if final_receipt is not None:
                 receipt_metadata = {
                     "receipt_id": final_receipt.receipt_id,
@@ -3246,9 +3814,19 @@ class OpenAIProvider:
                     **(chat_response.metadata or {}),
                     **receipt_metadata,
                 }
+            v2_provenance: dict[str, Any] | None = None
+            if final_receipt_v2 is not None and release_evidence_v2 is not None:
+                v2_provenance = _v2_release_provenance(
+                    final_receipt_v2, release_evidence_v2
+                )
+                chat_response.metadata = {
+                    **(chat_response.metadata or {}),
+                    **v2_provenance,
+                }
 
             # Emit llm:response event using canonical usage fields from chat_response
-            if self.coordinator and hasattr(self.coordinator, "hooks"):
+            hooks = self._event_hooks()
+            if hooks is not None:
                 event_usage: dict[str, Any] = {}
                 if chat_response.usage:
                     event_usage["input_tokens"] = chat_response.usage.input_tokens
@@ -3280,7 +3858,11 @@ class OpenAIProvider:
                     "provider": self.name,
                     "model": final_receipt.served_model
                     if final_receipt
-                    else params["model"],
+                    else (
+                        final_receipt_v2.served_model
+                        if final_receipt_v2
+                        else params["model"]
+                    ),
                     "usage": event_usage,
                     "status": "ok",
                     "duration_ms": elapsed_ms,
@@ -3304,21 +3886,28 @@ class OpenAIProvider:
                             ),
                         }
                     )
+                if v2_provenance is not None:
+                    response_event.update(v2_provenance)
                 if self.raw and not self.receipt_mode_required:
                     response_event["raw"] = redact_secrets(response.model_dump())
                 if captured_rate_limit_info:
                     response_event["rate_limits"] = captured_rate_limit_info
-                await self.coordinator.hooks.emit("llm:response", response_event)
+                await hooks.emit("llm:response", response_event)
 
             return chat_response
 
         except kernel_errors.LLMError as e:
+            await _abort_pending_v2_dispatch()
             # Phase 2: Kernel error types — emit llm:response error event, then propagate
             elapsed_ms = int((time.time() - start_time) * 1000)
             error_msg = str(e) or f"{type(e).__name__}: (no message)"
             logger.error("[PROVIDER] %s API error: %s", self.api_label, error_msg)
 
-            if self.coordinator and hasattr(self.coordinator, "hooks"):
+            if (
+                not self.receipt_mode_v2_required
+                and self.coordinator
+                and hasattr(self.coordinator, "hooks")
+            ):
                 await self.coordinator.hooks.emit(
                     "llm:response",
                     {
@@ -3332,13 +3921,18 @@ class OpenAIProvider:
             raise
 
         except CustodianProtocolError:
+            await _abort_pending_v2_dispatch()
             # A verification or policy failure must remain fail-closed and
             # never be collapsed into a generic success-looking response.  The
             # payload is deliberately constant: a malformed broker artifact
             # must not be able to inject receipt/body/error contents into
             # observable events.
             elapsed_ms = int((time.time() - start_time) * 1000)
-            if self.coordinator and hasattr(self.coordinator, "hooks"):
+            if (
+                not self.receipt_mode_v2_required
+                and self.coordinator
+                and hasattr(self.coordinator, "hooks")
+            ):
                 await self.coordinator.hooks.emit(
                     "llm:response",
                     {
@@ -3352,13 +3946,18 @@ class OpenAIProvider:
             raise
 
         except Exception as e:
+            await _abort_pending_v2_dispatch()
             elapsed_ms = int((time.time() - start_time) * 1000)
             # Ensure error message is never empty
             error_msg = str(e) or f"{type(e).__name__}: (no message)"
             logger.error("[PROVIDER] %s API error: %s", self.api_label, error_msg)
 
             # Emit error event
-            if self.coordinator and hasattr(self.coordinator, "hooks"):
+            if (
+                not self.receipt_mode_v2_required
+                and self.coordinator
+                and hasattr(self.coordinator, "hooks")
+            ):
                 await self.coordinator.hooks.emit(
                     "llm:response",
                     {
@@ -3372,6 +3971,10 @@ class OpenAIProvider:
             # Re-raise with meaningful message if original was empty
             if not str(e):
                 raise type(e)(error_msg) from e
+            raise
+
+        except BaseException:
+            await _abort_pending_v2_dispatch()
             raise
 
     def _extract_rate_limit_headers(self, headers: Any) -> dict[str, Any]:
@@ -3897,8 +4500,7 @@ class OpenAIProvider:
 
                 # Add reasoning items as TOP-LEVEL entries (before assistant message)
                 # Per OpenAI Responses API: reasoning items must be top-level, not in message content
-                for reasoning_item in reasoning_items_to_add:
-                    openai_messages.append(reasoning_item)
+                openai_messages.extend(reasoning_items_to_add)
 
                 # Only add assistant message if there's content
                 if assistant_content:
@@ -3908,8 +4510,7 @@ class OpenAIProvider:
 
                 # Add function_call items as TOP-LEVEL entries (after assistant message)
                 # Per OpenAI Responses API: function_call items are separate from message content
-                for fc_item in function_call_items:
-                    openai_messages.append(fc_item)
+                openai_messages.extend(function_call_items)
 
                 i += 1
 
@@ -4129,11 +4730,13 @@ class OpenAIProvider:
         Returns:
             ChatResponse with content blocks
         """
-        from amplifier_core.message_models import TextBlock
-        from amplifier_core.message_models import ThinkingBlock
-        from amplifier_core.message_models import ToolCall
-        from amplifier_core.message_models import ToolCallBlock
-        from amplifier_core.message_models import Usage
+        from amplifier_core.message_models import (
+            TextBlock,
+            ThinkingBlock,
+            ToolCall,
+            ToolCallBlock,
+            Usage,
+        )
 
         content_blocks = []
         tool_calls = []
@@ -4485,7 +5088,8 @@ class OpenAIProvider:
             )
             if cost is not None:
                 usage = usage.model_copy(update={"cost_usd": cost})
-                self._add_cost(cost)
+                if not self.receipt_mode_v2_required:
+                    self._add_cost(cost)
 
         combined_text = "\n\n".join(text_accumulator).strip()
 
